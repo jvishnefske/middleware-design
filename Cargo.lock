@@ -289,9 +289,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -545,15 +547,36 @@ dependencies = [
 name = "middleware-codegen"
 version = "0.1.0"
 dependencies = [
- "jsonschema",
  "middleware",
+ "middleware-model",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.111",
+ "trybuild",
+]
+
+[[package]]
+name = "middleware-link"
+version = "0.1.0"
+dependencies = [
+ "middleware",
+ "minicbor",
+ "sha1_smol",
+]
+
+[[package]]
+name = "middleware-model"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "jsonschema",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "serde",
  "serde_json",
  "serde_yaml",
  "syn 2.0.111",
- "trybuild",
 ]
 
 [[package]]
@@ -738,6 +761,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661"
 dependencies = [
  "zerovec",
+]
+
+[[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.111",
 ]
 
 [[package]]
@@ -1026,6 +1059,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "simba"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1102,7 +1141,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys",

@@ -1,5 +1,12 @@
 [workspace]
-members = ["middleware", "middleware-codegen", "xtask", "checks/nostd-gen"]
+members = [
+    "middleware",
+    "middleware-model",
+    "middleware-codegen",
+    "middleware-link",
+    "xtask",
+    "checks/nostd-gen",
+]
 resolver = "2"
 
 [workspace.package]

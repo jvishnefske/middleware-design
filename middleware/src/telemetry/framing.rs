@@ -6,6 +6,10 @@
 //! # Traceability
 //!
 //! - REQ-SER-020: Telemetry frames include message type, sequence number, payload length
+//!
+//! The device link (`middleware-link`) reuses this header and this message
+//! type set: it sends `Hello` (wire value 6) on connect, and carries its
+//! event-injection request as `Command` (4).
 
 use minicbor::{Decode, Encode};
 
@@ -39,12 +43,15 @@ pub enum MessageType {
     /// Heartbeat keepalive message
     #[n(3)]
     Heartbeat = 3,
-    /// Command message
+    /// Command message (the device link's event-injection request)
     #[n(4)]
     Command = 4,
     /// Acknowledgment message
     #[n(5)]
     Ack = 5,
+    /// Session greeting sent by the device when a link client connects
+    #[n(6)]
+    Hello = 6,
 }
 
 impl MessageType {
@@ -66,6 +73,7 @@ impl MessageType {
             3 => Some(MessageType::Heartbeat),
             4 => Some(MessageType::Command),
             5 => Some(MessageType::Ack),
+            6 => Some(MessageType::Hello),
             _ => None,
         }
     }
@@ -85,6 +93,7 @@ impl MessageType {
             MessageType::Heartbeat => 3,
             MessageType::Command => 4,
             MessageType::Ack => 5,
+            MessageType::Hello => 6,
         }
     }
 }
@@ -150,13 +159,14 @@ mod tests {
     use super::*;
 
     /// Every `MessageType` variant, in wire-value order.
-    const ALL_TYPES: [MessageType; 6] = [
+    const ALL_TYPES: [MessageType; 7] = [
         MessageType::ControlTelemetry,
         MessageType::PidTelemetry,
         MessageType::StateMachineTelemetry,
         MessageType::Heartbeat,
         MessageType::Command,
         MessageType::Ack,
+        MessageType::Hello,
     ];
 
     /// Encodes `header` with minicbor's slice writer into `buf` and returns
@@ -182,7 +192,8 @@ mod tests {
         assert_eq!(MessageType::from_u8(3), Some(MessageType::Heartbeat));
         assert_eq!(MessageType::from_u8(4), Some(MessageType::Command));
         assert_eq!(MessageType::from_u8(5), Some(MessageType::Ack));
-        assert_eq!(MessageType::from_u8(6), None);
+        assert_eq!(MessageType::from_u8(6), Some(MessageType::Hello));
+        assert_eq!(MessageType::from_u8(7), None);
     }
 
     /// Verifies: REQ-SER-020
@@ -194,6 +205,7 @@ mod tests {
         assert_eq!(MessageType::Heartbeat.to_u8(), 3);
         assert_eq!(MessageType::Command.to_u8(), 4);
         assert_eq!(MessageType::Ack.to_u8(), 5);
+        assert_eq!(MessageType::Hello.to_u8(), 6);
     }
 
     /// Verifies: REQ-SER-020
@@ -205,19 +217,19 @@ mod tests {
         assert_eq!(header.payload_len, 128);
     }
 
-    /// Equivalence classes over the whole `u8` domain: exactly the six
+    /// Equivalence classes over the whole `u8` domain: exactly the seven
     /// defined wire values decode to a type (and round-trip), every other
-    /// value, including the boundary 6 and `u8::MAX`, is rejected.
+    /// value, including the boundary 7 and `u8::MAX`, is rejected.
     /// Verifies: REQ-SER-020
     #[test]
     fn test_from_u8_full_domain() {
         for value in 0..=u8::MAX {
             match MessageType::from_u8(value) {
                 Some(t) => {
-                    assert!(value <= 5);
+                    assert!(value <= 6);
                     assert_eq!(t.to_u8(), value);
                 }
-                None => assert!(value > 5),
+                None => assert!(value > 6),
             }
         }
     }
@@ -297,12 +309,12 @@ mod tests {
     }
 
     /// Fault injection: a header whose message type index is not a defined
-    /// variant (6, the first invalid value) is rejected on decode.
+    /// variant (7, the first invalid value) is rejected on decode.
     /// Verifies: REQ-SER-020
     #[test]
     fn test_header_with_unknown_message_type_rejected() {
-        // CBOR array(3): [6, 0, 0]
-        let bytes = [0x83, 0x06, 0x00, 0x00];
+        // CBOR array(3): [7, 0, 0]
+        let bytes = [0x83, 0x07, 0x00, 0x00];
         assert!(minicbor::decode::<FrameHeader>(&bytes).is_err());
         // Same layout with a valid index 5 (Ack) decodes.
         let ok = [0x83, 0x05, 0x00, 0x00];

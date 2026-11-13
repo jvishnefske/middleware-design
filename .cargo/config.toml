@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --package xtask --"
+
+# getrandom 0.3 (pulled in by jsonschema -> ahash) needs its backend chosen
+# by cfg on wasm32-unknown-unknown; the matching `wasm_js` feature is enabled
+# in middleware-model/Cargo.toml.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

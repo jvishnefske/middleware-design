@@ -10,7 +10,7 @@
 //! code-generation `Err` path. Because the schema declares the type of every
 //! key, a value of the wrong model type is now reported by the schema check;
 //! the parser's own type error stays as defence in depth and is unit tested
-//! in `src/parser.rs`. The YAML for each case
+//! in `middleware-model/src/parser.rs`. The YAML for each case
 //! is `tests/fixtures/<case>.yaml`. Every file in `tests/ui/pass/*.rs` must
 //! compile and run successfully.
 //!
@@ -28,6 +28,11 @@
 //! their original location, and `middleware_model!` resolves its argument
 //! against the directory of the invoking source file, so `../fixtures/x.yaml`
 //! in `tests/ui/x.rs` names `tests/fixtures/x.yaml` here.
+//!
+//! The messages come from `middleware_model::render`, and
+//! `middleware-model/tests/check_parity.rs` asserts that
+//! `middleware_model::check` renders exactly the committed message for every
+//! case here whose failure is a property of the model.
 //!
 //! Regenerate the `.stderr` files with `TRYBUILD=overwrite cargo test -p
 //! middleware-codegen --test compile_fail` and review the diff.

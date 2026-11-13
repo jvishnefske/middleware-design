@@ -1,0 +1,10 @@
+# Build-only defaults for the RP2040 firmware workspace.
+[build]
+target = "thumbv6m-none-eabi"
+
+[target.thumbv6m-none-eabi]
+# Used only by an explicit `cargo run`; nothing in the build invokes it.
+runner = "probe-rs run --chip RP2040"
+
+[env]
+DEFMT_LOG = "info"

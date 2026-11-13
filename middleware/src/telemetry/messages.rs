@@ -10,7 +10,8 @@
 //! - REQ-SER-003: All message types derive Encode and Decode
 //! - REQ-SER-010: ControlTelemetry message type
 //! - REQ-SER-011: PidTelemetry message type
-//! - REQ-SER-012: StateMachineTelemetry message type
+//! - REQ-SER-012: StateMachineTelemetry message type, carrying the id of
+//!   the reporting machine
 
 use minicbor::{Decode, Encode};
 
@@ -139,6 +140,10 @@ impl PidTelemetry {
 /// - `state_id`: Current state identifier (as u16)
 /// - `state_duration_ms`: Time spent in current state (milliseconds)
 /// - `last_transition`: Timestamp of last state transition (milliseconds)
+/// - `machine`: Index of the state machine within the model that this
+///   message reports on, so a device running several machines can be
+///   told apart on the wire. It is the fourth CBOR array element
+///   (`#[n(3)]`), after the three original fields.
 #[derive(Debug, Clone, Copy, PartialEq, Encode, Decode)]
 pub struct StateMachineTelemetry {
     #[n(0)]
@@ -147,6 +152,8 @@ pub struct StateMachineTelemetry {
     pub state_duration_ms: u64,
     #[n(2)]
     pub last_transition: u64,
+    #[n(3)]
+    pub machine: u8,
 }
 
 impl StateMachineTelemetry {
@@ -157,15 +164,19 @@ impl StateMachineTelemetry {
     /// - `state_id`: Current state identifier
     /// - `state_duration_ms`: Duration in current state
     /// - `last_transition`: Timestamp of last transition
+    /// - `machine`: Index of the reporting state machine in the model
+    ///
+    /// The arguments follow the CBOR field order.
     ///
     /// # Returns
     ///
     /// A new StateMachineTelemetry instance with the specified values.
-    pub fn new(state_id: u16, state_duration_ms: u64, last_transition: u64) -> Self {
+    pub fn new(state_id: u16, state_duration_ms: u64, last_transition: u64, machine: u8) -> Self {
         Self {
             state_id,
             state_duration_ms,
             last_transition,
+            machine,
         }
     }
 }
@@ -226,27 +237,28 @@ mod tests {
         assert_eq!(slice_round_trip(&control, &mut buf), control);
         let pid = PidTelemetry::new(1.0, 0.5, 0.2, true);
         assert_eq!(slice_round_trip(&pid, &mut buf), pid);
-        let sm = StateMachineTelemetry::new(3, 5000, 10000);
+        let sm = StateMachineTelemetry::new(3, 5000, 10000, 1);
         assert_eq!(slice_round_trip(&sm, &mut buf), sm);
         // The free-function form writes into the slice too.
         let mut out = [0u8; 64];
         assert!(minicbor::encode(sm, &mut out[..]).is_ok());
-        assert_eq!(out.first(), Some(&0x83)); // CBOR array(3) head
+        assert_eq!(out.first(), Some(&0x84)); // CBOR array(4) head
     }
 
-    /// CBOR wire format check: `StateMachineTelemetry::new(3, 5000, 10000)`
-    /// is the CBOR array `[3, 5000, 10000]`, i.e. `83 03 19 1388 19 2710`.
+    /// CBOR wire format check: `StateMachineTelemetry::new(3, 5000, 10000, 2)`
+    /// is the CBOR array `[3, 5000, 10000, 2]`, i.e.
+    /// `84 03 19 1388 19 2710 02`; the machine id is the last element.
     /// Verifies: REQ-SER-001, REQ-SER-012
     #[test]
     fn test_state_machine_telemetry_exact_cbor_bytes() {
         let mut buf = [0u8; 32];
-        let sm = StateMachineTelemetry::new(3, 5000, 10000);
+        let sm = StateMachineTelemetry::new(3, 5000, 10000, 2);
         let mut encoder = minicbor::Encoder::new(&mut buf[..]);
         encoder.encode(sm).expect("fits");
         let written = 32 - encoder.writer().len();
         assert_eq!(
             buf.get(..written),
-            Some(&[0x83, 0x03, 0x19, 0x13, 0x88, 0x19, 0x27, 0x10][..])
+            Some(&[0x84, 0x03, 0x19, 0x13, 0x88, 0x19, 0x27, 0x10, 0x02][..])
         );
     }
 
@@ -300,16 +312,18 @@ mod tests {
     }
 
     /// `StateMachineTelemetry` round-trips at the integer boundaries of each
-    /// field (0 and the type maximum).
+    /// field (0 and the type maximum), including the machine id.
     /// Verifies: REQ-SER-012
     #[test]
     fn test_state_machine_telemetry_boundary_round_trip() {
         for state_id in [0u16, u16::MAX] {
             for duration in [0u64, u64::MAX] {
                 for last in [0u64, u64::MAX] {
-                    let msg = StateMachineTelemetry::new(state_id, duration, last);
-                    let mut buf = [0u8; 32];
-                    assert_eq!(slice_round_trip(&msg, &mut buf), msg);
+                    for machine in [0u8, u8::MAX] {
+                        let msg = StateMachineTelemetry::new(state_id, duration, last, machine);
+                        let mut buf = [0u8; 32];
+                        assert_eq!(slice_round_trip(&msg, &mut buf), msg);
+                    }
                 }
             }
         }
@@ -320,7 +334,7 @@ mod tests {
     /// Verifies: REQ-SER-001
     #[test]
     fn test_malformed_message_decode_errors() {
-        let msg = StateMachineTelemetry::new(u16::MAX, u64::MAX, u64::MAX);
+        let msg = StateMachineTelemetry::new(u16::MAX, u64::MAX, u64::MAX, u8::MAX);
         let mut buf = [0u8; 32];
         let capacity = buf.len();
         let mut encoder = minicbor::Encoder::new(&mut buf[..]);
@@ -330,8 +344,8 @@ mod tests {
             let prefix = buf.get(..cut).expect("cut < written");
             assert!(minicbor::decode::<StateMachineTelemetry>(prefix).is_err());
         }
-        // [true, 0, 0]: state_id must be an unsigned integer, not a bool.
-        let wrong_type = [0x83, 0xf5, 0x00, 0x00];
+        // [true, 0, 0, 0]: state_id must be an unsigned integer, not a bool.
+        let wrong_type = [0x84, 0xf5, 0x00, 0x00, 0x00];
         assert!(minicbor::decode::<StateMachineTelemetry>(&wrong_type).is_err());
         // PidTelemetry with `saturated` encoded as integer 1 instead of a
         // bool: take a valid encoding and replace the trailing `true` (0xf5).
@@ -373,9 +387,10 @@ mod tests {
     /// Verifies: REQ-SER-012
     #[test]
     fn test_state_machine_telemetry_new() {
-        let telem = StateMachineTelemetry::new(3, 5000, 10000);
+        let telem = StateMachineTelemetry::new(3, 5000, 10000, 4);
         assert_eq!(telem.state_id, 3);
         assert_eq!(telem.state_duration_ms, 5000);
         assert_eq!(telem.last_transition, 10000);
+        assert_eq!(telem.machine, 4);
     }
 }

@@ -5,10 +5,14 @@
 //! `PortMessage` implementations for port message types, math block
 //! constants, state machine modules and components.
 //!
+//! [`generate_code_with_hash`] additionally emits `MODEL_HASH` first in the
+//! module.
+//!
 //! Generation is pure: each section is built by a function from model data
 //! to tokens, and any inconsistency in the model (unknown references,
-//! invalid names, contradictory limits) is returned as `Err(String)`, which
-//! the macro turns into a `compile_error!`.
+//! invalid names, contradictory limits) is returned as `Err(String)`.
+//! [`crate::check`] reports it as a [`crate::Stage::Generate`] diagnostic,
+//! and the `middleware_model!` macro turns it into a `compile_error!`.
 //!
 //! Submodules:
 //! - `naming`: identifier validation and case conversion.
@@ -30,13 +34,11 @@ use quote::{format_ident, quote};
 use crate::model::{EnumDef, Field, MathBlock, MessageDef, Model, StructDef};
 use crate::parser::validate_model;
 
-/// Generates Rust code from a model.
+/// Generates Rust code from a model, without a `MODEL_HASH` constant.
 ///
-/// # Parameters
-/// - `model`: The parsed model
-///
-/// # Returns
-/// `Ok(TokenStream)` with generated code, `Err(String)` on failure
+/// Identical to [`generate_code_with_hash`] except that the module has no
+/// `MODEL_HASH` item. Kept for callers that have a [`Model`] but not the
+/// bytes it was parsed from.
 ///
 /// # Errors
 /// Returns an error if the model fails [`validate_model`] or any section
@@ -46,7 +48,40 @@ use crate::parser::validate_model;
 /// - REQ-GEN-011: Generates structs, traits, implementations
 /// - REQ-GEN-013: Includes traceability in generated code
 pub fn generate_code(model: &Model) -> Result<TokenStream, String> {
+    generate_module(model, None)
+}
+
+/// Generates Rust code from a model and emits
+/// `pub const MODEL_HASH: u64 = <model_hash>;` as the first item of the
+/// namespace module.
+///
+/// `model_hash` is expected to be [`crate::model_hash`] of the exact YAML
+/// bytes the model was parsed from, so firmware built from the module can
+/// report which model it was generated from.
+///
+/// # Errors
+/// As for [`generate_code`].
+///
+/// # Traceability
+/// - REQ-GEN-011: Generates structs, traits, implementations
+/// - REQ-GEN-013: Includes traceability in generated code
+/// - REQ-LNK-003: Emits `MODEL_HASH`
+pub fn generate_code_with_hash(model: &Model, model_hash: u64) -> Result<TokenStream, String> {
+    generate_module(model, Some(model_hash))
+}
+
+/// Shared body of [`generate_code`] and [`generate_code_with_hash`].
+fn generate_module(model: &Model, model_hash: Option<u64>) -> Result<TokenStream, String> {
     validate_model(model)?;
+
+    let hash_code = model_hash.map_or_else(TokenStream::new, |hash| {
+        let hash = Literal::u64_unsuffixed(hash);
+        quote! {
+            /// FNV-1a 64 hash of the exact bytes of the model file this
+            /// module was generated from.
+            pub const MODEL_HASH: u64 = #hash;
+        }
+    });
 
     let namespace = format_ident!("{}", model.namespace);
 
@@ -66,6 +101,7 @@ pub fn generate_code(model: &Model) -> Result<TokenStream, String> {
         /// This code was generated from a YAML model file.
         /// Do not edit manually - changes will be overwritten.
         pub mod #namespace {
+            #hash_code
             #traceability_code
             #enum_code
             #struct_code

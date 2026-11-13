@@ -1,8 +1,9 @@
 //! JSON-Schema validation of YAML model files.
 //!
 //! The model schema (`schema/model.schema.json`, JSON Schema draft-07) is
-//! embedded into the proc-macro at compile time with `include_str!`, so the
-//! macro never looks the schema up on disk while expanding user code.
+//! embedded into this crate at compile time with `include_str!`, so neither
+//! [`crate::check`] nor the `middleware_model!` macro looks the schema up on
+//! disk.
 //!
 //! Validation is a pure function: YAML text goes in, and either `Ok(())` or a
 //! [`ValidationError`] comes out. The YAML is first parsed into a

@@ -68,7 +68,7 @@ fn test_pid_telemetry_encode_decode() {
 #[test]
 fn test_state_machine_telemetry_encode_decode() {
     // Create a state machine telemetry message
-    let original = StateMachineTelemetry::new(3, 5000, 10000);
+    let original = StateMachineTelemetry::new(3, 5000, 10000, 1);
 
     // Encode to buffer
     let mut buffer = TelemetryBuffer::<128>::new();
@@ -81,6 +81,7 @@ fn test_state_machine_telemetry_encode_decode() {
     assert_eq!(decoded.state_id, original.state_id);
     assert_eq!(decoded.state_duration_ms, original.state_duration_ms);
     assert_eq!(decoded.last_transition, original.last_transition);
+    assert_eq!(decoded.machine, original.machine);
 }
 
 /// Verifies: REQ-SER-020
@@ -113,6 +114,7 @@ fn test_message_type_conversions() {
         MessageType::Heartbeat,
         MessageType::Command,
         MessageType::Ack,
+        MessageType::Hello,
     ];
 
     for msg_type in &types {
@@ -329,9 +331,10 @@ fn test_public_types_derived_traits() {
     let text = format!("{pid:?}");
     assert!(text.contains("PidTelemetry") && text.contains("saturated: true"));
 
-    let sm = StateMachineTelemetry::new(7, 8, 9);
+    let sm = StateMachineTelemetry::new(7, 8, 9, 1);
     assert_eq!(cloned(&sm), sm);
-    assert_ne!(StateMachineTelemetry::new(7, 8, 10), sm);
+    assert_ne!(StateMachineTelemetry::new(7, 8, 10, 1), sm);
+    assert_ne!(StateMachineTelemetry::new(7, 8, 9, 2), sm);
     let text = format!("{sm:?}");
     assert!(text.contains("StateMachineTelemetry") && text.contains("state_id: 7"));
 
@@ -351,7 +354,7 @@ fn test_public_types_derived_traits() {
 /// Verifies: REQ-SER-001, REQ-SER-003, REQ-SER-020
 #[test]
 fn test_message_type_standalone_cbor() {
-    for value in 0u8..=5 {
+    for value in 0u8..=6 {
         let t = MessageType::from_u8(value).expect("defined wire value");
         let mut buffer = TelemetryBuffer::<4>::new();
         buffer.encode(&t).expect("index fits");
@@ -360,7 +363,7 @@ fn test_message_type_standalone_cbor() {
         let back: MessageType = decode(buffer.as_bytes()).expect("decodes");
         assert_eq!(back, t);
     }
-    assert!(decode::<MessageType>(&[6]).is_err());
+    assert!(decode::<MessageType>(&[7]).is_err());
     assert!(decode::<MessageType>(&[]).is_err());
 }
 

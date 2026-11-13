@@ -2,6 +2,15 @@
 //!
 //! Proc-macro for generating Rust code from YAML model definitions.
 //!
+//! This crate is a thin wrapper around the `middleware-model` library, which
+//! holds the schema validator, parser, semantic checks and code generator.
+//! The wrapper only reads the macro invocation from rustc, locates and reads
+//! the model file, registers it as a build input, calls
+//! [`middleware_model::check`] and turns the result into tokens: the
+//! generated module on success, or a `compile_error!` whose text is
+//! [`middleware_model::render`] of the diagnostics. Any other front end that
+//! calls `check` therefore reports exactly the macro's messages.
+//!
 //! # Traceability
 //! - REQ-GEN-010: middleware_model! macro reads YAML at compile time
 //! - REQ-GEN-011: Macro generates Rust structs, traits, and implementations
@@ -9,6 +18,8 @@
 //! - REQ-GEN-013: Generated code includes traceability comments and const arrays
 //! - REQ-GEN-015: Model paths resolve relative to the invoking file; the model
 //!   is a build input of the invoking crate
+//! - REQ-LNK-001: Error text comes from `middleware_model::render`
+//! - REQ-LNK-003: The generated module carries `MODEL_HASH`
 //!
 //! The proc-macro entry points only read the invocation from rustc and
 //! convert tokens; the expansion itself is in plain functions
@@ -19,15 +30,8 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use std::path::{Path, PathBuf};
 
+use middleware_model::{check, render, Stage};
 use syn::{parse_macro_input, LitStr};
-
-mod generator;
-mod model;
-mod parser;
-mod validator;
-
-use generator::generate_code;
-use parser::parse_model;
 
 /// Generates Rust code from a YAML model file.
 ///
@@ -80,6 +84,8 @@ use parser::parse_model;
 /// violation becomes a compile error naming its JSON pointer path.
 ///
 /// The macro generates:
+/// - `pub const MODEL_HASH: u64`, the [`middleware_model::model_hash`]
+///   (FNV-1a 64) of the exact bytes of the model file
 /// - Enums with an explicit `#[repr]` for states and events, each with a
 ///   `const fn to_repr` and `From<Enum> for <repr>` so callers never need an
 ///   `as` cast
@@ -105,11 +111,12 @@ use parser::parse_model;
 /// - REQ-GEN-010: Reads YAML at compile time
 /// - REQ-GEN-011: Generates structs, traits, implementations
 /// - REQ-GEN-012: Validates YAML against `schema/model.schema.json` (see
-///   `validator`); any violation becomes a `compile_error!` listing each
+///   `middleware_model::validator`); any violation becomes a `compile_error!` listing each
 ///   instance path and message. Semantic checks run afterwards.
 /// - REQ-GEN-013: Includes traceability in generated code
 /// - REQ-GEN-015: Resolves the path against the invoking file and tracks the
 ///   model as a build input
+/// - REQ-LNK-003: Emits `MODEL_HASH`
 #[proc_macro]
 pub fn middleware_model(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as LitStr);
@@ -204,31 +211,30 @@ fn include_str_tokens(canonical: &Path) -> Result<TokenStream2, String> {
 
 /// Validates, parses and generates code for model text.
 ///
-/// Shared by both macros: the YAML is checked against the embedded schema
-/// (violations reported at `span`), parsed into the model, and passed to
-/// the generator.
+/// Shared by both macros: [`middleware_model::check`] runs every stage, and
+/// on success the generated module, including
+/// `pub const MODEL_HASH: u64 = <middleware_model::model_hash(yaml)>;`, is
+/// returned.
 ///
 /// # Errors
-/// Returns the `compile_error!` tokens for the first stage that fails.
+/// Returns `compile_error!` tokens carrying [`middleware_model::render`] of
+/// the diagnostics. Schema-stage errors are reported at `span` (the
+/// literal); the other stages at the macro call site.
 fn expand_model_text(
     yaml_content: &str,
     span: proc_macro2::Span,
 ) -> Result<TokenStream2, TokenStream2> {
-    // REQ-GEN-012: validate against the embedded JSON schema before parsing
-    validator::validate_yaml(yaml_content)
-        .map_err(|e| syn::Error::new(span, e).to_compile_error())?;
-
-    // Parse YAML into model
-    let model = parse_model(yaml_content).map_err(|e| {
-        let msg = format!("Failed to parse YAML: {}", e);
-        quote! { compile_error!(#msg); }
-    })?;
-
-    // Generate code
-    generate_code(&model).map_err(|e| {
-        let msg = format!("Code generation failed: {}", e);
-        quote! { compile_error!(#msg); }
-    })
+    check(yaml_content)
+        .map(middleware_model::CheckedModel::into_tokens)
+        .map_err(|diagnostics| {
+            let msg = render(&diagnostics);
+            let at_literal = diagnostics.first().map(|d| d.stage) == Some(Stage::Schema);
+            if at_literal {
+                syn::Error::new(span, msg).to_compile_error()
+            } else {
+                quote! { compile_error!(#msg); }
+            }
+        })
 }
 
 /// Resolves the path given to [`middleware_model!`] against the source file

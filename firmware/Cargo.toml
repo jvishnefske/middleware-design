@@ -1,0 +1,73 @@
+[package]
+name = "middleware-firmware"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "RP2040 transport shell (USB CDC-NCM, embassy-net, DHCP, WebSocket) hosting the middleware device core"
+publish = false
+
+# Standalone workspace: this crate only builds for thumbv6m-none-eabi, so it
+# must not be pulled into the parent host workspace at /home/j/middleware.
+[workspace]
+
+[[bin]]
+name = "middleware-firmware"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+default = []
+# Allow WebSocket InjectEvent requests to reach the control task. Off by
+# default: without it, inject requests are answered with Ack(Disabled).
+event-injection = []
+
+[dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+
+defmt = "0.3"
+defmt-rtt = "0.4"
+panic-probe = { version = "0.3", features = ["print-defmt"] }
+
+embassy-executor = { version = "0.7", features = ["arch-cortex-m", "executor-thread", "defmt", "task-arena-size-65536"] }
+embassy-futures = "0.1"
+embassy-sync = { version = "0.6", features = ["defmt"] }
+embassy-time = { version = "0.4", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-rp = { version = "0.3", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "rp2040"] }
+embassy-usb = { version = "0.4", default-features = false, features = ["defmt"] }
+# embassy-net 0.8 is built on embassy-time 0.5 while embassy-rp 0.3 /
+# embassy-executor 0.7 use embassy-time 0.4 (both share embassy-time-driver
+# 0.2, so there is one time driver). This alias exists only to name
+# embassy-net's `Duration` type for `TcpSocket::set_timeout`.
+embassy-time-net = { package = "embassy-time", version = "0.5", features = ["defmt"] }
+embassy-net = { version = "0.8", features = ["defmt", "medium-ethernet", "proto-ipv4", "tcp", "udp"] }
+
+heapless = { version = "0.8", default-features = false }
+static_cell = "2"
+portable-atomic = { version = "1.5.1", features = ["critical-section"] }
+
+[profile.release]
+debug = 2
+lto = true
+opt-level = "s"
+codegen-units = 1
+incremental = false
+
+[profile.dev]
+opt-level = "s"
+debug = 2
+
+# Copied from the parent workspace's [workspace.lints] in
+# /home/j/middleware/Cargo.toml. Keep in sync.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+float_cmp = "deny"
+as_conversions = "deny"
+cast_possible_truncation = "deny"

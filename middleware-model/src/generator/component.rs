@@ -59,7 +59,7 @@ use crate::model::{Component, Field, Model, PortDef};
 
 /// Maximum serialized size the runtime accepts for one message.
 ///
-/// Mirrors `middleware::port::MAX_MESSAGE_SIZE`; the codegen crate cannot
+/// Mirrors `middleware::port::MAX_MESSAGE_SIZE`; the model crate cannot
 /// depend on the runtime crate, so the value is restated here.
 const MAX_MESSAGE_SIZE: usize = 256;
 

@@ -15,7 +15,7 @@ use serde::Deserialize;
 /// # Traceability
 /// - REQ-GEN-001: Component structure
 /// - REQ-GEN-004: Traceability support
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Model {
     /// Schema version.
     pub version: String,
@@ -49,7 +49,7 @@ pub struct Model {
 ///
 /// # Traceability
 /// - REQ-GEN-004: Traceability support
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Requirement {
     /// Requirement identifier (e.g., REQ-ATT-001).
     pub id: String,
@@ -60,7 +60,7 @@ pub struct Requirement {
 }
 
 /// Type definitions container.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Types {
     /// Enum definitions.
     #[serde(default)]
@@ -74,7 +74,7 @@ pub struct Types {
 ///
 /// # Traceability
 /// - REQ-FSM-001: States as enums with repr
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct EnumDef {
     /// Enum name (PascalCase).
     pub name: String,
@@ -88,7 +88,7 @@ pub struct EnumDef {
 }
 
 /// Struct type definition.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct StructDef {
     /// Struct name (PascalCase).
     pub name: String,
@@ -100,7 +100,7 @@ pub struct StructDef {
 }
 
 /// Struct or message field.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Field {
     /// Field name (snake_case).
     pub name: String,
@@ -110,7 +110,7 @@ pub struct Field {
 }
 
 /// Message type definition.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct MessageDef {
     /// Message name (PascalCase).
     pub name: String,
@@ -126,7 +126,7 @@ pub struct MessageDef {
 /// # Traceability
 /// - REQ-PRT-010: Input ports parameterized by message type
 /// - REQ-PRT-020: Output ports parameterized by message type
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct PortDef {
     /// Port name (snake_case).
     pub name: String,
@@ -144,7 +144,7 @@ pub struct PortDef {
 /// # Traceability
 /// - REQ-GEN-001: Component structure
 /// - REQ-GEN-011: Generated component structs and implementations
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Component {
     /// Component name (PascalCase).
     pub name: String,
@@ -175,7 +175,7 @@ pub struct Component {
 ///
 /// # Traceability
 /// - REQ-GEN-003: Math block configuration
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct MathBlock {
     /// Block name (snake_case).
     pub name: String,
@@ -192,7 +192,7 @@ pub struct MathBlock {
 ///
 /// PID blocks use the gain and limit fields; `integral_min` defaults to
 /// `-integral_max` when unset. Filter blocks use the frequency fields.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct MathBlockConfig {
     // PID parameters
     #[serde(default)]
@@ -224,7 +224,7 @@ pub struct MathBlockConfig {
 ///
 /// # Traceability
 /// - REQ-GEN-002: State machine structure
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct StateMachine {
     /// State machine name (PascalCase).
     pub name: String,
@@ -247,7 +247,7 @@ pub struct StateMachine {
 ///
 /// # Traceability
 /// - REQ-FSM-002: State lifecycle actions
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct StateDef {
     /// State variant name.
     pub name: String,
@@ -265,7 +265,7 @@ pub struct StateDef {
 /// - REQ-FSM-010: Transition specification
 /// - REQ-FSM-011: Guard conditions
 /// - REQ-FSM-012: Transition actions
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct TransitionDef {
     /// Source state variant name.
     pub from: String,
