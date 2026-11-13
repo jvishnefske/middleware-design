@@ -4,6 +4,9 @@ members = [
     "middleware-model",
     "middleware-codegen",
     "middleware-link",
+    "middleware-device",
+    "tools/device-sim",
+    "web-core",
     "xtask",
     "checks/nostd-gen",
 ]

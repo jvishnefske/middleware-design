@@ -500,12 +500,8 @@ mod tests {
         for msg in all_messages() {
             let (buf, n) = encode(1, &msg);
             for cut in 0..n {
-                let prefix = buf.get(..cut).expect("cut < n");
-                assert_eq!(
-                    decode_frame(prefix),
-                    Err(LinkError::Truncated),
-                    "{msg:?} cut at {cut}/{n}"
-                );
+                let got = decode_frame(buf.get(..cut).expect("cut < n"));
+                assert_eq!(got, Err(LinkError::Truncated), "{msg:?} cut at {cut}/{n}");
             }
         }
     }
@@ -581,6 +577,56 @@ mod tests {
             let short = short.get_mut(..n - 1).expect("n >= 1");
             assert_eq!(encode_frame(0, &msg, short), Err(LinkError::BufferTooSmall));
         }
+    }
+
+    /// Boundary: an output buffer too short for the frame header itself,
+    /// from empty to one byte short of the header, is reported as
+    /// `BufferTooSmall` rather than overrun.
+    /// Verifies: REQ-LNK-011, REQ-LNK-012
+    #[test]
+    fn output_shorter_than_header_is_reported() {
+        for msg in all_messages() {
+            let (buf, n) = encode(0, &msg);
+            let (header, _) = decode_frame(buf.get(..n).expect("n <= buf")).expect("decodes");
+            let header_len = n - usize::from(header.payload_len);
+            for len in 0..header_len {
+                let mut out = [0u8; MAX_HEADER_LEN];
+                let short = out.get_mut(..len).expect("len < MAX_HEADER_LEN");
+                assert_eq!(encode_frame(0, &msg, short), Err(LinkError::BufferTooSmall));
+            }
+        }
+    }
+
+    /// A value that writes one byte and then fails on purpose, for a reason
+    /// other than space.
+    struct HalfEncodable;
+
+    impl Encode<()> for HalfEncodable {
+        fn encode<W: minicbor::encode::Write>(
+            &self,
+            e: &mut minicbor::Encoder<W>,
+            _: &mut (),
+        ) -> Result<(), minicbor::encode::Error<W::Error>> {
+            e.u8(0)?;
+            Err(minicbor::encode::Error::message("not encodable"))
+        }
+    }
+
+    /// Fault injection on the encoder's error mapping: a write that does not
+    /// fit is `BufferTooSmall`, while an `Encode` failure for any other
+    /// reason is `Malformed`, not a buffer-size error.
+    /// Verifies: REQ-LNK-010, REQ-LNK-012
+    #[test]
+    fn encode_failures_are_classified() {
+        assert_eq!(
+            encode_into(&HalfEncodable, &mut []),
+            Err(LinkError::BufferTooSmall)
+        );
+        let mut out = [0u8; MAX_FRAME_LEN];
+        assert_eq!(
+            encode_into(&HalfEncodable, &mut out),
+            Err(LinkError::Malformed)
+        );
     }
 
     /// The message-type mapping is a bijection onto `MessageType`: each of

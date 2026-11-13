@@ -117,16 +117,26 @@ mod tests {
             ),
         ];
         for (msg, mask, role) in cases {
+            let mut link = [0u8; MAX_FRAME_LEN];
+            let m = protocol::encode_frame(42, &msg, &mut link).expect("fits");
+            let expected = Frame {
+                fin: true,
+                opcode: Opcode::Binary,
+                payload: link.get(..m).expect("m <= len"),
+            };
             let mut wire = [0u8; MAX_WS_MESSAGE_LEN];
             let n = encode_ws_message(42, &msg, mask, &mut wire).expect("fits");
             let input = wire.get_mut(..n).expect("n <= len");
-            let Parse::Complete { value, consumed } =
-                decode_frame(input, role, MAX_WS_MESSAGE_LEN).expect("valid ws frame")
-            else {
-                panic!("complete frame expected");
-            };
-            assert_eq!(consumed, n);
-            let (header, back) = decode_ws_message(&value).expect("one link frame");
+            // The received WebSocket frame is exactly one final binary frame
+            // holding the (unmasked) link frame, and nothing else.
+            assert_eq!(
+                decode_frame(input, role, MAX_WS_MESSAGE_LEN),
+                Ok(Parse::Complete {
+                    value: expected,
+                    consumed: n
+                })
+            );
+            let (header, back) = decode_ws_message(&expected).expect("one link frame");
             assert_eq!((header.sequence, back), (42, msg));
         }
     }

@@ -1,0 +1,4 @@
+# getrandom 0.3 (pulled in by middleware-model's jsonschema -> ahash) needs
+# its backend chosen by cfg on wasm32-unknown-unknown.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

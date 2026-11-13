@@ -52,7 +52,7 @@ Tool impact (TI) states whether a malfunction of the tool can introduce or fail 
 
 The worst-case combination is TI2 with TD2 for the state-machine use case. For the data, component and constant use cases it is TI2 with TD2 only if the integrator verifies the generated code at requirements level, and TD3 if not.
 
-- With the integrator's requirements-based verification of the generated code in place, the tool is classified **TCL2**. That verification is an assumption of use. `docs/safety-manual.md` does not state it yet, and it must be added there before this classification is relied on.
+- With the integrator's requirements-based verification of the generated code in place, the tool is classified **TCL2**. That verification is an assumption of use, stated in `docs/safety-manual.md` section 8.
 - Without that downstream verification, the class rated TD3 (the non-state-machine outputs) would make the tool **TCL3**. The tool must not be used that way at ASIL B unless further qualification is done.
 
 Two earlier drivers of the TD3 ratings have been resolved: the schema now rejects unknown keys, and duplicate (state, event) rows behave the same in generated and runtime machines. Misspelled optional keys therefore move from TD3 to TD2. The remaining TD3 rating, for the non-state-machine outputs without integrator verification, is unchanged, so the classification above still holds. It should be re-evaluated if back-to-back or equivalent independent checks are added for UC-2 to UC-5.
@@ -121,7 +121,7 @@ The following files test the behaviour of the generated code:
 
 The generated code is production code in the integrator's crate, so it is held to the same coding guidelines as the rest of the workspace (no `unsafe`, no `unwrap`, `expect` or `panic`, no indexing or slicing, no `as` conversions, no float `==`). The templates in `middleware-model/src/generator/` meet them by construction. Enum discriminants are read through a generated `const fn to_repr` (an exhaustive `match`) and `From<Enum> for <repr>` instead of `as` casts. The transition lookup walks the table with a slice pattern rather than an index. Port messages use checked `get` and `get_mut` access and return `SerializationError`. `checks/nostd-gen` opts into the workspace lints, and `cargo clippy -p nostd-gen -- -D warnings` passes. Clippy may skip lints inside macro expansions, so this is supported by review of the templates and by a unit test in `middleware-model/src/generator.rs` that checks the enum conversion is emitted as a `match`. During this change the pretty-printed expansions of the example model and of the back-to-back fixtures were also linted as ordinary source with the workspace lints, and none of the denied lints fired. That check is not automated.
 
-For the integrator's own models, requirements-based testing of the generated code is an assumption of use that the TCL2 result depends on. It still has to be written into `docs/safety-manual.md`, which currently covers model configuration management, the `Hooks` contract and the `no_std` build check, but not this verification duty.
+For the integrator's own models, requirements-based testing of the generated code is an assumption of use that the TCL2 result depends on. It is stated in `docs/safety-manual.md` section 8.
 
 ## 6. Findings and residual risks
 

@@ -22,11 +22,14 @@ use serde_json::Value;
 pub const TOOLCHAIN: &str = "nightly-2025-09-08";
 
 /// Packages whose non-test code is measured.
-pub const PACKAGES: [&str; 4] = [
+pub const PACKAGES: [&str; 7] = [
     "middleware",
     "middleware-model",
     "middleware-codegen",
     "middleware-link",
+    "middleware-device",
+    "device-sim",
+    "web-core",
 ];
 
 /// Workspace-relative directory that receives the reports.

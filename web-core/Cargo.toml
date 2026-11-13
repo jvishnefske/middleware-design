@@ -1,0 +1,17 @@
+[package]
+name = "web-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure frontend state for the middleware web tool: reducer, telemetry history, FSM layout"
+
+[dependencies]
+middleware-model = { path = "../middleware-model" }
+middleware-link = { path = "../middleware-link" }
+
+[dev-dependencies]
+middleware-codegen = { path = "../middleware-codegen" }
+middleware = { path = "../middleware" }
+
+[lints]
+workspace = true

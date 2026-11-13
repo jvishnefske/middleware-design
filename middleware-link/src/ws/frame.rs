@@ -352,13 +352,9 @@ pub fn decode_frame(
     };
     let header_end = if masked { len_end + 4 } else { len_end };
     let total = header_end.checked_add(payload_len).ok_or(too_large)?;
-    if buf.len() < total {
-        return Ok(Parse::Incomplete);
-    }
-    let Some((_, rest)) = buf.split_at_mut_checked(header_end) else {
-        return Ok(Parse::Incomplete);
-    };
-    let Some(payload) = rest.get_mut(..payload_len) else {
+    // `header_end <= total`, so this is `None` exactly when fewer than
+    // `total` bytes have arrived.
+    let Some(payload) = buf.get_mut(header_end..total) else {
         return Ok(Parse::Incomplete);
     };
     if let Some(key) = mask {
@@ -456,6 +452,41 @@ mod tests {
             (true, Opcode::Continuation, &b"lo"[..])
         );
         assert_eq!(m, 4);
+    }
+
+    /// RFC 6455 §5.7: encoding "Hel" with FIN clear and "lo" as a final
+    /// continuation gives exactly `01 03 48 65 6c` and `80 02 6c 6f`.
+    /// Verifies: REQ-LNK-021
+    #[test]
+    fn rfc_fragmented_text_encodes() {
+        let mut out = [0u8; 16];
+        let first = FrameHead {
+            fin: false,
+            ..FrameHead::server(Opcode::Text)
+        };
+        let n = encode(first, b"Hel", &mut out);
+        assert_eq!(&out[..n], &[0x01, 0x03, 0x48, 0x65, 0x6c]);
+        let m = encode(FrameHead::server(Opcode::Continuation), b"lo", &mut out);
+        assert_eq!(&out[..m], &[0x80, 0x02, 0x6c, 0x6f]);
+    }
+
+    /// RFC 6455 §5.5.1: a close frame with no payload or with a two-byte
+    /// status code (1000) is valid; only a one-byte body is refused.
+    /// Verifies: REQ-LNK-021
+    #[test]
+    fn close_frame_with_empty_or_status_payload_decodes() {
+        let mut empty = [0x88, 0x00];
+        let (frame, n) = complete(decode_frame(&mut empty, Role::Client, 125).expect("valid"));
+        assert_eq!(
+            (frame.fin, frame.opcode, frame.payload, n),
+            (true, Opcode::Close, &[][..], 2)
+        );
+        let mut status = [0x88, 0x02, 0x03, 0xE8];
+        let (frame, n) = complete(decode_frame(&mut status, Role::Client, 125).expect("valid"));
+        assert_eq!(
+            (frame.opcode, frame.payload, n),
+            (Opcode::Close, &[0x03, 0xE8][..], 4)
+        );
     }
 
     /// RFC 6455 §5.7: unmasked ping "Hello" `89 05 ...` and the masked pong
@@ -557,16 +588,28 @@ mod tests {
         let n = encode(FrameHead::client(Opcode::Binary, MASK), &payload, &mut wire);
         for cut in 0..n {
             let mut buf = wire;
-            assert_eq!(
-                decode_frame(&mut buf[..cut], Role::Server, 1024),
-                Ok(Parse::Incomplete),
-                "cut {cut}"
-            );
+            let got = decode_frame(&mut buf[..cut], Role::Server, 1024);
+            assert_eq!(got, Ok(Parse::Incomplete), "cut {cut}");
             assert_eq!(buf, wire, "incomplete decode modified the buffer");
         }
         let (frame, consumed) =
             complete(decode_frame(&mut wire[..n], Role::Server, 1024).expect("valid"));
         assert_eq!((frame.payload, consumed), (&payload[..], n));
+    }
+
+    /// Incremental decode of the 64-bit length form: until all eight
+    /// extended length bytes have arrived the frame is incomplete, and the
+    /// buffer is left untouched.
+    /// Verifies: REQ-LNK-021
+    #[test]
+    fn partial_64_bit_length_is_incomplete() {
+        let header = [0x82, 0x7F, 0, 0, 0, 0, 0, 1, 0, 0];
+        for cut in 2..header.len() {
+            let mut buf = header;
+            let got = decode_frame(&mut buf[..cut], Role::Client, 65536);
+            assert_eq!(got, Ok(Parse::Incomplete), "cut {cut}");
+            assert_eq!(buf, header, "incomplete decode modified the buffer");
+        }
     }
 
     /// Oversize: a frame whose declared length exceeds the limit is refused
@@ -664,11 +707,8 @@ mod tests {
         for (bytes, role, expected) in cases {
             let mut buf = [0u8; 16];
             buf[..bytes.len()].copy_from_slice(bytes);
-            assert_eq!(
-                decode_frame(&mut buf[..bytes.len()], role, usize::MAX),
-                Err(expected),
-                "{bytes:02x?}"
-            );
+            let got = decode_frame(&mut buf[..bytes.len()], role, usize::MAX);
+            assert_eq!(got, Err(expected), "{bytes:02x?}");
         }
         let mut close1 = [0x88, 0x01, 0x03];
         assert_eq!(

@@ -1,0 +1,22 @@
+[package]
+name = "device-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Hardware-free stand-in for the board: serves the device link over a localhost WebSocket"
+
+[lib]
+name = "device_sim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "device-sim"
+path = "src/main.rs"
+
+[dependencies]
+middleware-device = { path = "../../middleware-device" }
+middleware-link = { path = "../../middleware-link" }
+
+[lints]
+workspace = true

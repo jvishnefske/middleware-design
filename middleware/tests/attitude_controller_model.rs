@@ -9,6 +9,8 @@
 //! - REQ-FSM-002: Generated on_enter/on_exit actions
 //! - REQ-FSM-011: Generated guard conditions
 //! - REQ-FSM-012: Generated transition actions
+//! - REQ-LNK-031: Generated `from_repr` maps wire discriminants back to
+//!   events and states
 
 // float_cmp: only generated constants are compared with the YAML literals they
 // were emitted from, which are exact by construction.
@@ -392,4 +394,30 @@ fn test_example_pid_integral_limits() {
     assert_eq!(attitude_control::PITCH_PID::INTEGRAL_MIN, -0.5);
     assert_eq!(attitude_control::PITCH_PID::INTEGRAL_MAX, 0.5);
     assert_eq!(attitude_control::YAW_PID::KP, 2.0);
+}
+
+/// `from_repr` inverts `to_repr` for every variant of the generated state,
+/// event and mode enums, and returns `None` for the first value past the
+/// last discriminant and for the repr maximum.
+/// Verifies: REQ-GEN-011, REQ-LNK-031
+#[test]
+fn test_example_enum_from_repr_round_trips() {
+    use attitude_control::ControlMode;
+    for event in SystemEvent::ALL {
+        assert_eq!(SystemEvent::from_repr(event.to_repr()), Some(event));
+    }
+    for state in SystemState::ALL {
+        assert_eq!(SystemState::from_repr(state.to_repr()), Some(state));
+    }
+    for mode in ControlMode::ALL {
+        assert_eq!(ControlMode::from_repr(mode.to_repr()), Some(mode));
+    }
+    let past = |count: usize| u8::try_from(count).unwrap();
+    assert_eq!(SystemEvent::from_repr(past(SystemEvent::COUNT)), None);
+    assert_eq!(SystemState::from_repr(past(SystemState::COUNT)), None);
+    assert_eq!(ControlMode::from_repr(past(ControlMode::COUNT)), None);
+    assert_eq!(SystemEvent::from_repr(u8::MAX), None);
+    // from_repr is usable in const context.
+    const START: Option<SystemEvent> = SystemEvent::from_repr(1);
+    assert_eq!(START, Some(SystemEvent::Start));
 }

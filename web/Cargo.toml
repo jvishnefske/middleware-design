@@ -1,0 +1,49 @@
+# Browser frontend for the middleware tools: an eframe shell around
+# `web-core`. Deliberately its own workspace (not a member of the parent),
+# so the wasm-only UI dependencies stay out of the main build. Build with
+# `trunk build --release` (see Trunk.toml); `cargo build` also builds a
+# native window for development.
+[workspace]
+
+[package]
+name = "middleware-web"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+web-core = { path = "../web-core" }
+middleware-model = { path = "../middleware-model" }
+middleware-link = { path = "../middleware-link" }
+eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.33.3"
+egui_plot = "0.34.0"
+ewebsock = "0.8.0"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "HtmlCanvasElement", "Element"] }
+wasm-bindgen = "0.2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+
+# Copy of the parent workspace's `[workspace.lints]` (ISO 26262-6 Table 1
+# coding guidelines); keep in sync with ../Cargo.toml.
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+float_cmp = "deny"
+as_conversions = "deny"
+cast_possible_truncation = "deny"

@@ -142,10 +142,16 @@ fn traces_doc(traces: &[String]) -> TokenStream {
 /// Each enum gets explicit discriminants `0..COUNT` in declaration order, the
 /// `COUNT` and `ALL` constants, a `const fn to_repr(self)` returning the
 /// discriminant as the `repr` type through an exhaustive `match` (no `as`
-/// cast), and `impl From<Enum> for <repr>` delegating to it.
+/// cast), its inverse `const fn from_repr(r) -> Option<Self>` (a `match`
+/// over the same explicit discriminants, `None` for any other value, no
+/// `as` cast or transmute), and `impl From<Enum> for <repr>` delegating to
+/// `to_repr`.
 ///
 /// # Traceability
 /// - REQ-FSM-001: States as enums with repr
+/// - REQ-GEN-011: Generated enum implementations
+/// - REQ-LNK-031: `from_repr` lets a device map a received event
+///   discriminant to an event without a cast
 fn generate_enums(enums: &[EnumDef]) -> TokenStream {
     let enum_tokens: Vec<TokenStream> = enums
         .iter()
@@ -173,6 +179,12 @@ fn generate_enums(enums: &[EnumDef]) -> TokenStream {
                 "Discriminant of `self` as `{}`, without an `as` cast.",
                 e.repr
             );
+            let from_repr_doc = format!(
+                "Variant whose discriminant is `r`, or `None` if no variant has it. \
+                 Inverse of `to_repr`; a `match`, without an `as` cast or transmute. \
+                 The parameter is the enum's `{}` repr.",
+                e.repr
+            );
 
             quote! {
                 #traces
@@ -195,6 +207,18 @@ fn generate_enums(enums: &[EnumDef]) -> TokenStream {
                     pub const fn to_repr(self) -> #repr {
                         match self {
                             #(Self::#variant_names => #discriminants),*
+                        }
+                    }
+
+                    #[doc = #from_repr_doc]
+                    // An enum that uses every value of its repr makes the
+                    // fallback arm unreachable; it is kept so the match is
+                    // exhaustive for every other enum.
+                    #[allow(unreachable_patterns)]
+                    pub const fn from_repr(r: #repr) -> ::core::option::Option<Self> {
+                        match r {
+                            #(#discriminants => ::core::option::Option::Some(Self::#variant_names),)*
+                            _ => ::core::option::Option::None,
                         }
                     }
                 }
@@ -518,6 +542,9 @@ types:
         assert_eq!(first_duplicate::<(u8, char)>(&[], same), None);
     }
 
+    /// Both `to_repr` and its inverse `from_repr` are emitted as matches
+    /// over explicit discriminants, with no cast.
+    /// Verifies: REQ-GEN-011, REQ-LNK-031
     #[test]
     fn enum_conversion_is_a_match_not_a_cast() {
         let yaml = r#"
@@ -538,6 +565,23 @@ types:
         );
         assert!(code.contains("Self :: On => 1"), "{}", code);
         assert!(code.contains("From < Mode > for u16"), "{}", code);
+        assert!(
+            code.contains(
+                "pub const fn from_repr (r : u16) -> :: core :: option :: Option < Self >"
+            ),
+            "{}",
+            code
+        );
+        assert!(
+            code.contains("1 => :: core :: option :: Option :: Some (Self :: On)"),
+            "{}",
+            code
+        );
+        assert!(
+            code.contains("_ => :: core :: option :: Option :: None"),
+            "{}",
+            code
+        );
         // Doc strings mention "as"; an actual cast would render as `as u16`.
         assert!(
             !code.contains(" as u16 ") && !code.contains(" as usize "),

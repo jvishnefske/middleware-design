@@ -43,6 +43,11 @@ embassy-usb = { version = "0.4", default-features = false, features = ["defmt"] 
 embassy-time-net = { package = "embassy-time", version = "0.5", features = ["defmt"] }
 embassy-net = { version = "0.8", features = ["defmt", "medium-ethernet", "proto-ipv4", "tcp", "udp"] }
 
+# Link protocol + WebSocket codec from the parent workspace (pure, no_std).
+middleware-link = { path = "../middleware-link" }
+# Pure device core (model, PID, plant, state machine); hosted by control.rs.
+middleware-device = { path = "../middleware-device" }
+
 heapless = { version = "0.8", default-features = false }
 static_cell = "2"
 portable-atomic = { version = "1.5.1", features = ["critical-section"] }

@@ -1,12 +1,15 @@
 //! Host-only build automation for the workspace, run as `cargo xtask <cmd>`.
 //!
 //! This file is the imperative shell: it parses arguments with [`cli`],
-//! reads and writes files, prints, and chooses the exit code. All decisions
-//! live in the pure [`trace`] core.
+//! reads and writes files, spawns tools, prints, and chooses the exit code.
+//! All decisions live in the pure [`trace`], [`coverage`] and [`artifacts`]
+//! cores.
 //!
 //! `cargo xtask trace` reads `design.md`, scans every `*.rs` file under the
-//! [`SCAN_ROOTS`] (skipping `target/` and hidden directories; `xtask/` is not
-//! a root because its own fixtures contain example tags), writes
+//! [`SCAN_ROOTS`] (the host workspace crates plus the separate `web/` and
+//! `firmware/` workspaces; skipping the [`SKIP_DIRS`] `target/` and `dist/`
+//! and every hidden directory; `xtask/` is not a root because its own
+//! fixtures contain example tags), writes
 //! `docs/traceability.md`, prints any problems as warnings and exits 0.
 //!
 //! `cargo xtask trace --check` does the same analysis without writing, also
@@ -19,9 +22,26 @@
 //! still have uncovered branches, and exits 1 if the totals fall below the
 //! thresholds in [`coverage`].
 //!
+//! `cargo xtask web` runs `trunk build --release` in `web/`, then prints the
+//! total size of `web/dist` and the size of each `*.wasm` file in it. A
+//! missing `trunk` is a tool error.
+//!
+//! `cargo xtask firmware [--features event-injection]` runs
+//! `cargo build --release` in `firmware/` (whose `.cargo/config.toml` selects
+//! `thumbv6m-none-eabi` and whose `rust-toolchain.toml` selects the
+//! toolchain), then prints the path and size of the ELF named by
+//! `[package] name` in `firmware/Cargo.toml`, plus `.text/.data/.bss` when
+//! `arm-none-eabi-size` or `rust-size` is available. A missing size tool only
+//! omits the section sizes.
+//!
+//! Both build commands remove the outer cargo's build settings from the
+//! environment first (see [`artifacts::leaks_into_nested_build`]) because
+//! they build a different workspace. Neither flashes or touches hardware.
+//!
 //! Exit codes: 0 success, 1 traceability problems (check mode) or coverage
-//! below threshold, 2 usage, I/O or tool error.
+//! below threshold, 2 usage, I/O or tool error (including a failed build).
 
+mod artifacts;
 mod cli;
 mod coverage;
 mod trace;
@@ -32,20 +52,36 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
-use cli::{Command, TraceMode, UsageError};
+use artifacts::DistEntry;
+use cli::{Command, FirmwareFeatures, TraceMode, UsageError};
 use trace::{report, requirements, tests_scan, Problem, ScanResult};
 
 /// Workspace-relative directories scanned for verifying tests.
-const SCAN_ROOTS: [&str; 5] = [
+///
+/// `web` and `firmware` are separate cargo workspaces with their own
+/// `target/` directories; `web` also has Trunk's `dist/` output. Both are
+/// excluded by [`SKIP_DIRS`].
+const SCAN_ROOTS: [&str; 10] = [
     "middleware",
     "middleware-model",
     "middleware-codegen",
     "middleware-link",
+    "middleware-device",
+    "tools",
+    "web-core",
+    "web",
+    "firmware",
     "checks",
 ];
 
-/// Directory names never descended into.
-const SKIP_DIRS: [&str; 1] = ["target"];
+/// Directory names never descended into, in addition to hidden directories.
+const SKIP_DIRS: [&str; 2] = ["target", "dist"];
+
+/// Frontend directory built by `cargo xtask web`.
+const WEB_DIR: &str = "web";
+
+/// Firmware workspace built by `cargo xtask firmware`.
+const FIRMWARE_DIR: &str = "firmware";
 
 /// Maximum directory nesting below a scan root; bounds the walk.
 const MAX_DEPTH: usize = 32;
@@ -54,11 +90,21 @@ const MAX_DEPTH: usize = 32;
 #[derive(Debug)]
 enum XtaskError {
     Usage(UsageError),
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
     NoWorkspaceRoot,
     TooDeep(PathBuf),
-    Tool { what: String, detail: String },
+    Tool {
+        what: String,
+        detail: String,
+    },
     Coverage(coverage::CoverageError),
+    Manifest {
+        path: PathBuf,
+        source: artifacts::NoPackageName,
+    },
 }
 
 impl fmt::Display for XtaskError {
@@ -74,6 +120,7 @@ impl fmt::Display for XtaskError {
             ),
             Self::Tool { what, detail } => write!(f, "{what} failed: {detail}"),
             Self::Coverage(e) => write!(f, "{e}"),
+            Self::Manifest { path, source } => write!(f, "{}: {source}", path.display()),
         }
     }
 }
@@ -106,6 +153,8 @@ fn run(args: &[String]) -> Result<ExitCode, XtaskError> {
         }
         Command::Trace(mode) => run_trace(&workspace_root()?, mode),
         Command::Coverage => run_coverage(&workspace_root()?),
+        Command::Web => run_web(&workspace_root()?),
+        Command::Firmware(features) => run_firmware(&workspace_root()?, features),
     }
 }
 
@@ -186,7 +235,11 @@ fn scan_roots(root: &Path) -> Result<ScanResult, XtaskError> {
     for dir in SCAN_ROOTS {
         let path = root.join(dir);
         if path.is_dir() {
-            collect_rs_files(&path, &mut files)?;
+            collect_files(
+                &path,
+                &|p| p.extension().is_some_and(|e| e == "rs"),
+                &mut files,
+            )?;
         }
     }
     files.sort();
@@ -196,8 +249,13 @@ fn scan_roots(root: &Path) -> Result<ScanResult, XtaskError> {
     })
 }
 
-/// Collects `*.rs` files under `start`, iteratively with a bounded depth.
-fn collect_rs_files(start: &Path, out: &mut Vec<PathBuf>) -> Result<(), XtaskError> {
+/// Collects the files under `start` accepted by `keep`, iteratively with a
+/// bounded depth, never descending into hidden directories or [`SKIP_DIRS`].
+fn collect_files(
+    start: &Path,
+    keep: &impl Fn(&Path) -> bool,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), XtaskError> {
     let mut stack = vec![(start.to_path_buf(), 0_usize)];
     while let Some((dir, depth)) = stack.pop() {
         if depth > MAX_DEPTH {
@@ -213,7 +271,7 @@ fn collect_rs_files(start: &Path, out: &mut Vec<PathBuf>) -> Result<(), XtaskErr
                 if !name.starts_with('.') && !SKIP_DIRS.contains(&name.as_ref()) {
                     stack.push((path, depth.saturating_add(1)));
                 }
-            } else if file_type.is_file() && path.extension().is_some_and(|e| e == "rs") {
+            } else if file_type.is_file() && keep(&path) {
                 out.push(path);
             }
         }
@@ -331,4 +389,117 @@ fn run_coverage(root: &Path) -> Result<ExitCode, XtaskError> {
         eprintln!("coverage gate FAILED");
         Ok(ExitCode::FAILURE)
     }
+}
+
+/// A command for `program` run in `dir`, with the outer cargo's build
+/// settings removed so they do not leak into a different workspace.
+fn clean_command(program: &str, dir: &Path) -> process::Command {
+    let mut cmd = process::Command::new(program);
+    cmd.current_dir(dir);
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy().into_owned();
+        if artifacts::leaks_into_nested_build(&key) {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd
+}
+
+/// Runs `cmd` to completion, describing it as `what` in errors. A program
+/// that is not on `PATH` gets a hint naming `install`.
+fn run_tool(mut cmd: process::Command, what: &str, install: &str) -> Result<(), XtaskError> {
+    println!("running: {what}");
+    let status = cmd.status().map_err(|e| XtaskError::Tool {
+        what: what.to_owned(),
+        detail: if e.kind() == io::ErrorKind::NotFound {
+            format!("not found on PATH ({install})")
+        } else {
+            e.to_string()
+        },
+    })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(XtaskError::Tool {
+            what: what.to_owned(),
+            detail: status.to_string(),
+        })
+    }
+}
+
+/// Builds the frontend with Trunk and reports the size of `web/dist`.
+fn run_web(root: &Path) -> Result<ExitCode, XtaskError> {
+    let web = root.join(WEB_DIR);
+    let mut cmd = clean_command("trunk", &web);
+    cmd.args(["build", "--release"]);
+    run_tool(
+        cmd,
+        "trunk build --release (in web/)",
+        "install it with `cargo install trunk`",
+    )?;
+
+    let dist = web.join("dist");
+    let mut files = Vec::new();
+    collect_files(&dist, &|_| true, &mut files)?;
+    let entries = files
+        .iter()
+        .map(|file| {
+            let meta = fs::metadata(file).map_err(io_err(file))?;
+            Ok(DistEntry {
+                path: relative(&dist, file),
+                bytes: meta.len(),
+            })
+        })
+        .collect::<Result<Vec<_>, XtaskError>>()?;
+    println!("{}", artifacts::summarize_dist(&entries));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Builds the RP2040 firmware and reports the ELF's path and size.
+fn run_firmware(root: &Path, features: FirmwareFeatures) -> Result<ExitCode, XtaskError> {
+    let firmware = root.join(FIRMWARE_DIR);
+    let manifest_path = firmware.join("Cargo.toml");
+    let manifest = fs::read_to_string(&manifest_path).map_err(io_err(&manifest_path))?;
+    let bin = artifacts::package_name(&manifest).map_err(|source| XtaskError::Manifest {
+        path: manifest_path.clone(),
+        source,
+    })?;
+
+    // The rustup `cargo` proxy, not `$CARGO`, so `firmware/rust-toolchain.toml`
+    // picks the toolchain.
+    let mut cmd = clean_command("cargo", &firmware);
+    cmd.args(["build", "--release"]);
+    let mut what = "cargo build --release".to_owned();
+    if let Some(feature) = features.cargo_features() {
+        cmd.args(["--features", feature]);
+        what.push_str(" --features ");
+        what.push_str(feature);
+    }
+    what.push_str(" (in firmware/)");
+    run_tool(cmd, &what, "install Rust via rustup")?;
+
+    let elf_rel = artifacts::firmware_elf(&bin);
+    let elf = firmware.join(&elf_rel);
+    let meta = fs::metadata(&elf).map_err(io_err(&elf))?;
+    println!(
+        "firmware ELF: {FIRMWARE_DIR}/{elf_rel}: {}",
+        artifacts::Bytes(meta.len())
+    );
+    match section_sizes(&firmware, &elf) {
+        Some(sizes) => println!("  {sizes}"),
+        None => println!("  (section sizes unavailable: no arm-none-eabi-size or rust-size)"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Section sizes from the first size tool that runs and prints Berkeley
+/// output; `None` when none does. Never an error.
+fn section_sizes(firmware: &Path, elf: &Path) -> Option<artifacts::SectionSizes> {
+    ["arm-none-eabi-size", "rust-size"].iter().find_map(|tool| {
+        let out = clean_command(tool, firmware).arg(elf).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        artifacts::parse_berkeley_size(&String::from_utf8_lossy(&out.stdout))
+    })
 }

@@ -66,6 +66,31 @@ The code generator is classified and qualified according to `docs/tool-qualifica
 
 Each requirement in `design.md` is linked to its verifying tests through `Verifies:` tags, checked by `cargo xtask trace --check`. The generated matrix is `docs/traceability.md`. Structural (branch) coverage is measured by `cargo xtask coverage`, with justified exclusions listed in `docs/coverage-exclusions.md`. The `no_std` build of generated code for the reference target is checked by building the `nostd-gen` crate for `thumbv6m-none-eabi`.
 
-## 10. Outside the scope of these elements
+## 10. Device link, simulator and web frontend
+
+The device link (`middleware-link`), the device core used for demonstration (`middleware-device`), the simulator (`tools/device-sim`), the frontend core (`web-core`), the browser shell (`web/`) and the RP2040 firmware (`firmware/`) are diagnostic and hardware-in-the-loop tooling. They are classified QM and are not part of the safety element. Requirements for them are in `design.md` section 9.
+
+The browser frontend's model check runs the same validation and code generation code as the `middleware_model!` macro, and a parity test shows that both report the same diagnostics for every compile-fail fixture. The frontend's result is a convenience for model authors. It is not evidence for a model: only the macro expansion inside the integrator's build, and the verification described in section 8, count.
+
+Telemetry received by the frontend must not be used as an input to any safety mechanism, as stated for telemetry in section 7. The frontend checks the model hash in the device's `Hello` against the hash of the model it has loaded, and warns on a mismatch; without a match, state names shown in the frontend may not belong to the running firmware.
+
+Event injection is the only path from the link into the ASIL B state machine. These conditions bound it:
+
+- it is compiled into the firmware only with the Cargo feature `event-injection`, which is off by default. Without the feature, every injection request is answered `Disabled` and never reaches the control task;
+- an injected event is applied only through the generated `step` function, so it can cause only transitions that the model allows from the current state, with their guards evaluated as for any other event;
+- firmware built with `event-injection` is for hardware-in-the-loop testing only and must not be released into an item.
+
+Freedom from interference between the link and the control task rests on these properties of the firmware:
+
+- the control task runs alone on core 1 with its own executor, started at a fixed rate by a timer. The USB, network, DHCP and WebSocket tasks run on core 0;
+- the two sides exchange data only through statically allocated bounded channels. The control task never waits on them: it publishes telemetry and acknowledgements with a non-blocking send that drops the oldest entry when a queue is full, and it takes at most one injected event per tick with a non-blocking receive;
+- the critical sections that guard the channels copy one small message, and the link tasks hold no lock across an await point;
+- every buffer in the link is of fixed size, and every WebSocket frame or handshake larger than its buffer is rejected rather than truncated.
+
+The two cores still share the time-driver interrupt, which runs on core 0, and the channels' hardware spinlock. The integrator must measure the control task's timing on target with the link under load before relying on this argument, and must measure the stack use of core 1 (4 KiB is reserved, and the software floating-point routines add to it), for example by stack painting.
+
+The WebSocket servers in the firmware and the simulator accept browser connections only from the origins in their allowlist, so that a page from another site cannot open a link to the device (REQ-LNK-023). The link has no authentication. It is meant only for a direct USB connection to a bench device, and must not be exposed on a shared network.
+
+## 11. Outside the scope of these elements
 
 The following are required for certification of an item but are not provided here: hazard analysis and risk assessment, safety plan, safety case, hardware-software interface specification, confirmation reviews, the functional safety assessment, and target-level integration and timing tests.

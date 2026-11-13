@@ -39,7 +39,13 @@ fn workspace_root() -> PathBuf {
 /// instrumentation and wrapper settings removed, so a run under
 /// `cargo llvm-cov` or `cargo clippy` does not leak into the cross build.
 fn clean_cargo(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO"));
+    // The rustup `cargo` proxy with the toolchain override removed, so the
+    // cross build uses the default (shipping) toolchain even when the tests
+    // run under the pinned coverage nightly, which has no cross targets.
+    let mut cmd = Command::new("cargo");
+    cmd.env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTC")
+        .env_remove("RUSTDOC");
     cmd.current_dir(root);
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy().into_owned();
@@ -63,6 +69,7 @@ fn clean_cargo(root: &Path) -> Command {
 /// Fails loudly (rather than skipping) when `target` is not installed.
 fn require_target_installed(target: &str) {
     let out = Command::new("rustup")
+        .env_remove("RUSTUP_TOOLCHAIN")
         .args(["target", "list", "--installed"])
         .output()
         .expect("running `rustup target list --installed`; rustup is required for this check");

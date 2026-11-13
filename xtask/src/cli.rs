@@ -9,6 +9,11 @@
 //!   current, writing nothing;
 //! - `cargo xtask coverage` measures branch and line coverage with
 //!   `cargo llvm-cov` and fails below the thresholds in `coverage`;
+//! - `cargo xtask web` builds the browser frontend with
+//!   `trunk build --release` in `web/` and reports the size of `web/dist`;
+//! - `cargo xtask firmware [--features event-injection]` builds the RP2040
+//!   firmware with `cargo build --release` in `firmware/` and reports the ELF
+//!   path and size (neither command flashes anything);
 //! - `cargo xtask help`, `--help` or `-h` prints usage.
 //!
 //! Any other subcommand or flag is a [`UsageError`]. Subcommands are the
@@ -24,6 +29,9 @@ commands:
   trace           regenerate docs/traceability.md and list traceability problems
   trace --check   fail if any traceability problem exists or the report is stale
   coverage        measure branch coverage (pinned nightly) and enforce thresholds
+  web             trunk build --release in web/ and report web/dist sizes
+  firmware [--features event-injection]
+                  cargo build --release in firmware/ and report the ELF size
   help            show this message";
 
 /// What `trace` should do with the report.
@@ -35,6 +43,25 @@ pub enum TraceMode {
     Check,
 }
 
+/// Optional firmware features selectable from the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirmwareFeatures {
+    /// The firmware's default feature set.
+    Default,
+    /// `--features event-injection`.
+    EventInjection,
+}
+
+impl FirmwareFeatures {
+    /// The value to pass to `cargo build --features`, if any.
+    pub fn cargo_features(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::EventInjection => Some("event-injection"),
+        }
+    }
+}
+
 /// A parsed subcommand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -42,6 +69,10 @@ pub enum Command {
     Trace(TraceMode),
     /// `coverage`.
     Coverage,
+    /// `web`.
+    Web,
+    /// `firmware [--features event-injection]`.
+    Firmware(FirmwareFeatures),
     /// `help`.
     Help,
 }
@@ -64,6 +95,8 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Result<Command, UsageError> {
         Some("help" | "--help" | "-h") => Command::Help,
         Some("trace") => parse_trace(&mut iter)?,
         Some("coverage") => Command::Coverage,
+        Some("web") => Command::Web,
+        Some("firmware") => parse_firmware(&mut iter)?,
         Some(other) => return Err(UsageError(format!("unknown command `{other}`"))),
     };
     match iter.next() {
@@ -79,6 +112,31 @@ fn parse_trace<'a>(iter: &mut impl Iterator<Item = &'a str>) -> Result<Command, 
         Some("--check") => Ok(Command::Trace(TraceMode::Check)),
         Some(other) => Err(UsageError(format!(
             "unknown argument `{other}` for `trace`"
+        ))),
+    }
+}
+
+/// Parses `firmware` flags: nothing, or `--features event-injection`
+/// (also accepted as `--features=event-injection`).
+fn parse_firmware<'a>(iter: &mut impl Iterator<Item = &'a str>) -> Result<Command, UsageError> {
+    let feature = match iter.next() {
+        None => return Ok(Command::Firmware(FirmwareFeatures::Default)),
+        Some("--features") => iter
+            .next()
+            .ok_or_else(|| UsageError("`--features` for `firmware` needs a value".to_owned()))?,
+        Some(other) => match other.strip_prefix("--features=") {
+            Some(value) => value,
+            None => {
+                return Err(UsageError(format!(
+                    "unknown argument `{other}` for `firmware`"
+                )))
+            }
+        },
+    };
+    match feature {
+        "event-injection" => Ok(Command::Firmware(FirmwareFeatures::EventInjection)),
+        other => Err(UsageError(format!(
+            "unknown firmware feature `{other}` (expected `event-injection`)"
         ))),
     }
 }
@@ -107,6 +165,42 @@ mod tests {
         assert_eq!(parse(&["help"]), Ok(Command::Help));
         assert_eq!(parse(&["-h"]), Ok(Command::Help));
         assert_eq!(parse(&["coverage"]), Ok(Command::Coverage));
+        assert_eq!(parse(&["web"]), Ok(Command::Web));
+    }
+
+    #[test]
+    fn parses_firmware_feature_forms() {
+        assert_eq!(
+            parse(&["firmware"]),
+            Ok(Command::Firmware(FirmwareFeatures::Default))
+        );
+        assert_eq!(
+            parse(&["firmware", "--features", "event-injection"]),
+            Ok(Command::Firmware(FirmwareFeatures::EventInjection))
+        );
+        assert_eq!(
+            parse(&["firmware", "--features=event-injection"]),
+            Ok(Command::Firmware(FirmwareFeatures::EventInjection))
+        );
+        assert_eq!(FirmwareFeatures::Default.cargo_features(), None);
+        assert_eq!(
+            FirmwareFeatures::EventInjection.cargo_features(),
+            Some("event-injection")
+        );
+    }
+
+    #[test]
+    fn rejects_bad_firmware_and_web_arguments() {
+        assert!(parse(&["firmware", "--features"]).is_err());
+        assert!(parse(&["firmware", "--features", "bogus"]).is_err());
+        assert!(parse(&["firmware", "--features=bogus"]).is_err());
+        assert!(parse(&["firmware", "--release"]).is_err());
+        assert!(parse(&["firmware", "--features", "event-injection", "x"]).is_err());
+        assert!(parse(&["web", "--release"]).is_err());
+        let msg = parse(&["firmware", "--features", "bogus"])
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("`bogus`"));
     }
 
     #[test]

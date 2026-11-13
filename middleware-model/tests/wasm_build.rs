@@ -36,7 +36,13 @@ fn workspace_root() -> PathBuf {
 /// A `cargo` command for the workspace without the outer build's
 /// flags, wrappers and target settings.
 fn clean_cargo(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO"));
+    // The rustup `cargo` proxy with the toolchain override removed, so the
+    // cross build uses the default (shipping) toolchain even when the tests
+    // run under the pinned coverage nightly, which has no cross targets.
+    let mut cmd = Command::new("cargo");
+    cmd.env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTC")
+        .env_remove("RUSTDOC");
     cmd.current_dir(root);
     for (key, _) in std::env::vars_os() {
         let key = key.to_string_lossy().into_owned();
@@ -61,6 +67,7 @@ fn clean_cargo(root: &Path) -> Command {
 /// cannot be run.
 fn target_installed() -> bool {
     Command::new("rustup")
+        .env_remove("RUSTUP_TOOLCHAIN")
         .args(["target", "list", "--installed"])
         .output()
         .map(|out| {

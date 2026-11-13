@@ -22,7 +22,7 @@
 //! RP2040's second core with its own executor, started through the safe
 //! `embassy_rp::multicore::spawn_core1`. Core 1 runs nothing else, so USB,
 //! smoltcp and WebSocket work on core 0 cannot preempt or starve it. The
-//! only shared resources are the two `ipc` channels, whose critical
+//! only shared resources are the three `ipc` channels, whose critical
 //! sections copy one small message, and the embassy-time alarm (whose
 //! interrupt is serviced on core 0 and wakes core 1 with `SEV`).
 //!

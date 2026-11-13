@@ -1,0 +1,14 @@
+[package]
+name = "middleware-device"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure device core (attitude controller model, PID and plant) shared by the firmware and the device simulator"
+
+[dependencies]
+middleware = { path = "../middleware" }
+middleware-codegen = { path = "../middleware-codegen" }
+middleware-link = { path = "../middleware-link" }
+
+[lints]
+workspace = true

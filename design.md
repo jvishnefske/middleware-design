@@ -174,34 +174,35 @@ Telemetry (section 6) is QM: it is diagnostic output and must not feed a safety 
 The device link, the simulator and the browser frontend are diagnostic and hardware-in-the-loop tooling. They are quality managed and carry no safety claim; the freedom-from-interference argument is in `docs/safety-manual.md`.
 
 ### 9.1 Model Check
-- [ ] **REQ-LNK-001** [QM]: `middleware_model::check` shall run schema validation, parsing, semantic checks and code generation, and shall report the same diagnostic messages as the `middleware_model!` macro for every compile-fail fixture
-- [ ] **REQ-LNK-002** [QM]: Each diagnostic shall carry its stage (schema, parse, semantic, generate), an optional JSON pointer and a message
-- [ ] **REQ-LNK-003** [QM]: `model_hash` shall be FNV-1a 64 over the exact model bytes, and the macro shall emit `MODEL_HASH` equal to it
-- [ ] **REQ-LNK-004** [QM]: The model check shall build for wasm32-unknown-unknown
+- [x] **REQ-LNK-001** [QM]: `middleware_model::check` shall run schema validation, parsing, semantic checks and code generation, and shall report the same diagnostic messages as the `middleware_model!` macro for every compile-fail fixture
+- [x] **REQ-LNK-002** [QM]: Each diagnostic shall carry its stage (schema, parse, semantic, generate), an optional JSON pointer and a message
+- [x] **REQ-LNK-003** [QM]: `model_hash` shall be FNV-1a 64 over the exact model bytes, and the macro shall emit `MODEL_HASH` equal to it
+- [x] **REQ-LNK-004** [QM]: The model check shall build for wasm32-unknown-unknown
 
 ### 9.2 Protocol
-- [ ] **REQ-LNK-010** [QM]: The link protocol shall define Hello, Heartbeat, InjectEvent and Ack messages, CBOR-encoded with minicbor, that round-trip exactly
-- [ ] **REQ-LNK-011** [QM]: Each WebSocket binary message shall carry exactly one FrameHeader followed by one payload; truncated or mismatched frames shall be rejected with an error
-- [ ] **REQ-LNK-012** [QM]: The link crate shall be no_std and allocation-free
+- [x] **REQ-LNK-010** [QM]: The link protocol shall define Hello, Heartbeat, InjectEvent and Ack messages, CBOR-encoded with minicbor, that round-trip exactly
+- [x] **REQ-LNK-011** [QM]: Each WebSocket binary message shall carry exactly one FrameHeader followed by one payload; truncated or mismatched frames shall be rejected with an error
+- [x] **REQ-LNK-012** [QM]: The link crate shall be no_std and allocation-free
 
 ### 9.3 WebSocket Codec
-- [ ] **REQ-LNK-020** [QM]: The codec shall parse an HTTP upgrade request and compute the RFC 6455 accept key
-- [ ] **REQ-LNK-021** [QM]: The codec shall encode and decode frames with 7-bit, 16-bit and 64-bit length forms, masked and unmasked
-- [ ] **REQ-LNK-022** [QM]: Frames or handshakes larger than the fixed buffers shall be rejected with an error, never truncated or panicking
+- [x] **REQ-LNK-020** [QM]: The codec shall parse an HTTP upgrade request and compute the RFC 6455 accept key
+- [x] **REQ-LNK-021** [QM]: The codec shall encode and decode frames with 7-bit, 16-bit and 64-bit length forms, masked and unmasked
+- [x] **REQ-LNK-022** [QM]: Frames or handshakes larger than the fixed buffers shall be rejected with an error, never truncated or panicking
+- [x] **REQ-LNK-023** [QM]: The codec shall expose the upgrade request's `Origin`, and servers shall reject a present `Origin` that is not in their allowlist, so that unrelated web pages cannot connect to a device or simulator (cross-site WebSocket hijacking)
 
 ### 9.4 Device Core
-- [ ] **REQ-LNK-030** [QM]: `middleware_device::step` shall advance the plant, PID and state machine by one tick and fill the telemetry for that tick
-- [ ] **REQ-LNK-031** [QM]: An injected event shall be acknowledged as accepted, rejected by the state machine, or out of range, and shall pass only through the generated `step`
-- [ ] **REQ-LNK-032** [QM]: Event injection in the firmware shall compile only with the `event-injection` feature, which is off by default
-- [ ] **REQ-LNK-033** [QM]: The firmware link tasks shall exchange data with the control task only through bounded channels, and shall run at a lower priority than the control task
-- [ ] **REQ-LNK-034** [QM]: The device simulator shall serve the link protocol over a real WebSocket on localhost
+- [x] **REQ-LNK-030** [QM]: `middleware_device::step` shall advance the plant, PID and state machine by one tick and fill the telemetry for that tick
+- [x] **REQ-LNK-031** [QM]: An injected event shall be acknowledged as accepted, rejected by the state machine, or out of range, and shall pass only through the generated `step`
+- [x] **REQ-LNK-032** [QM]: Event injection in the firmware shall compile only with the `event-injection` feature, which is off by default
+- [x] **REQ-LNK-033** [QM]: The firmware link tasks shall exchange data with the control task only through bounded channels, and shall run at a lower priority than the control task
+- [x] **REQ-LNK-034** [QM]: The device simulator shall serve the link protocol over a real WebSocket on localhost
 
 ### 9.5 Frontend Core
-- [ ] **REQ-LNK-040** [QM]: The frontend state shall change only through a pure reducer from `AppState` and `Msg` to a new `AppState`
-- [ ] **REQ-LNK-041** [QM]: The frontend shall warn when the device model hash differs from the loaded model's hash
-- [ ] **REQ-LNK-042** [QM]: The state machine layout shall be deterministic for a given model
-- [ ] **REQ-LNK-043** [QM]: Only events with a transition from the current state shall be offered for injection
-- [ ] **REQ-LNK-044** [QM]: Telemetry history shall be held in bounded ring buffers, and each injected event shall be matched to its Ack by sequence number
+- [x] **REQ-LNK-040** [QM]: The frontend state shall change only through a pure reducer from `AppState` and `Msg` to a new `AppState`
+- [x] **REQ-LNK-041** [QM]: The frontend shall warn when the device model hash differs from the loaded model's hash
+- [x] **REQ-LNK-042** [QM]: The state machine layout shall be deterministic for a given model
+- [x] **REQ-LNK-043** [QM]: Only events with a transition from the current state shall be offered for injection
+- [x] **REQ-LNK-044** [QM]: Telemetry history shall be held in bounded ring buffers, and each injected event shall be matched to its Ack by sequence number
 
 ## Traceability
 

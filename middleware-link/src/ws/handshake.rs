@@ -22,6 +22,11 @@
 //! case-insensitively; values are trimmed of spaces and tabs. The path is
 //! returned to the caller, which decides whether it is served.
 //!
+//! The `Origin` header, if present, is returned too; a second `Origin` is
+//! rejected with [`HandshakeError::DuplicateOrigin`]. Servers pass the
+//! request to [`check_origin`] with their allowlist before replying, so a
+//! page from another origin cannot open a link to the device.
+//!
 //! # Limits
 //!
 //! The header block, including its terminating blank line, must end within
@@ -98,6 +103,11 @@ pub enum HandshakeError {
     MissingAccept,
     /// The server's accept key does not match the one expected for our key.
     AcceptMismatch,
+    /// The request carries more than one `Origin` header.
+    DuplicateOrigin,
+    /// The request's `Origin` is not in the server's allowlist
+    /// (see [`check_origin`]).
+    ForbiddenOrigin,
 }
 
 impl From<Overflow> for HandshakeError {
@@ -172,6 +182,31 @@ pub struct UpgradeRequest<'a> {
     pub path: &'a str,
     /// The client's key.
     pub key: WebSocketKey,
+    /// The `Origin` header value, if the client sent one. Browsers always
+    /// send it on a WebSocket upgrade; non-browser clients usually do not.
+    pub origin: Option<&'a [u8]>,
+}
+
+/// Checks the request's `Origin` against `allowed`, which lists exact
+/// origins such as `http://127.0.0.1:8080`.
+///
+/// A browser attaches `Origin` to every WebSocket upgrade and a page cannot
+/// forge it, so this check stops an unrelated page open in the same browser
+/// from connecting to a device or simulator on the local network
+/// (cross-site WebSocket hijacking). A request without `Origin` comes from a
+/// non-browser client, which could set any header anyway, and is allowed.
+/// Comparison is exact and byte-wise, except that ASCII case is ignored.
+///
+/// # Errors
+///
+/// [`HandshakeError::ForbiddenOrigin`] when an `Origin` is present and
+/// matches no entry of `allowed`.
+pub fn check_origin(request: &UpgradeRequest<'_>, allowed: &[&[u8]]) -> Result<(), HandshakeError> {
+    match request.origin {
+        None => Ok(()),
+        Some(origin) if allowed.iter().any(|a| a.eq_ignore_ascii_case(origin)) => Ok(()),
+        Some(_) => Err(HandshakeError::ForbiddenOrigin),
+    }
 }
 
 /// Parses an HTTP upgrade request from the bytes received so far.
@@ -197,6 +232,7 @@ pub fn parse_upgrade_request(buf: &[u8]) -> Result<Parse<UpgradeRequest<'_>>, Ha
     let mut connection = false;
     let mut version = false;
     let mut key = None;
+    let mut origin = None;
     for line in lines {
         let (name, value) = split_header(line)?;
         if name.eq_ignore_ascii_case(b"upgrade") {
@@ -210,6 +246,11 @@ pub fn parse_upgrade_request(buf: &[u8]) -> Result<Parse<UpgradeRequest<'_>>, Ha
                 return Err(HandshakeError::InvalidKey);
             }
             key = Some(WebSocketKey::parse(value)?);
+        } else if name.eq_ignore_ascii_case(b"origin") {
+            if origin.is_some() {
+                return Err(HandshakeError::DuplicateOrigin);
+            }
+            origin = Some(value);
         }
     }
     if !upgrade {
@@ -223,7 +264,7 @@ pub fn parse_upgrade_request(buf: &[u8]) -> Result<Parse<UpgradeRequest<'_>>, Ha
     }
     let key = key.ok_or(HandshakeError::MissingKey)?;
     Ok(Parse::Complete {
-        value: UpgradeRequest { path, key },
+        value: UpgradeRequest { path, key, origin },
         consumed,
     })
 }
@@ -492,17 +533,15 @@ SEC-WEBSOCKET-VERSION: 13\r\n\r\n";
     #[test]
     fn partial_request_is_incomplete() {
         for cut in 0..BROWSER_REQUEST.len() {
-            let prefix = BROWSER_REQUEST.get(..cut).expect("cut < len");
-            assert_eq!(
-                parse_upgrade_request(prefix),
-                Ok(Parse::Incomplete),
-                "cut {cut}"
-            );
+            let got = parse_upgrade_request(BROWSER_REQUEST.get(..cut).expect("cut < len"));
+            assert_eq!(got, Ok(Parse::Incomplete), "cut {cut}");
         }
     }
 
     /// Fault injection: each missing or wrong element is reported with its
-    /// own error.
+    /// own error, including an empty method, a header name that is empty or
+    /// holds whitespace or a control byte, and a correctly padded key with a
+    /// non-base64 symbol.
     /// Verifies: REQ-LNK-020
     #[test]
     fn malformed_requests_are_rejected() {
@@ -510,8 +549,13 @@ SEC-WEBSOCKET-VERSION: 13\r\n\r\n";
         let v = "Sec-WebSocket-Version: 13\r\n";
         let u = "Upgrade: websocket\r\n";
         let c = "Connection: Upgrade\r\n";
-        let cases: [(&str, HandshakeError); 13] = [
+        let cases: [(&str, HandshakeError); 18] = [
             ("POST / HTTP/1.1\r\n", HandshakeError::NotGet),
+            (" / HTTP/1.1\r\n", HandshakeError::BadRequestLine),
+            ("GET / HTTP/1.1\r\n: x\r\n", HandshakeError::MalformedHeader),
+            ("GET / HTTP/1.1\r\nX Y: z\r\n", HandshakeError::MalformedHeader),
+            ("GET / HTTP/1.1\r\nX\x01Y: z\r\n", HandshakeError::MalformedHeader),
+            ("GET / HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZ!==\r\n", HandshakeError::InvalidKey),
             ("GET / HTTP/1.0\r\n", HandshakeError::BadRequestLine),
             ("GET link HTTP/1.1\r\n", HandshakeError::BadRequestLine),
             ("GET /\r\n", HandshakeError::BadRequestLine),
@@ -676,6 +720,99 @@ Connection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\
         assert_eq!(
             write_upgrade_request("h", "/", &k, &mut short),
             Err(HandshakeError::BufferTooSmall)
+        );
+    }
+
+    /// Fault injection on the response: a status line that is not
+    /// `HTTP/1.1`, and a 101 response lacking `Upgrade: websocket` or
+    /// `Connection: Upgrade`, are each rejected with their own error.
+    /// Verifies: REQ-LNK-020
+    #[test]
+    fn response_missing_elements_are_rejected() {
+        let k = key();
+        let cases: [(&[u8], HandshakeError); 3] = [
+            (
+                b"HTTP/1.0 101 Switching Protocols\r\n\r\n",
+                HandshakeError::BadStatus,
+            ),
+            (
+                b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+                HandshakeError::MissingUpgrade,
+            ),
+            (
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+                HandshakeError::MissingConnectionUpgrade,
+            ),
+        ];
+        for (response, expected) in cases {
+            assert_eq!(parse_upgrade_response(response, &k), Err(expected));
+        }
+    }
+
+    /// A 101 response with headers beyond the three the client checks is
+    /// accepted; unrelated headers are ignored.
+    /// Verifies: REQ-LNK-020
+    #[test]
+    fn response_with_extra_headers_is_accepted() {
+        let response = b"HTTP/1.1 101 Switching Protocols\r\nServer: sim\r\n\
+Upgrade: websocket\r\nConnection: Upgrade\r\n\
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+        assert_eq!(
+            parse_upgrade_response(response, &key()),
+            Ok(Parse::Complete {
+                value: (),
+                consumed: response.len()
+            })
+        );
+    }
+
+    fn parsed(request: &[u8]) -> UpgradeRequest<'_> {
+        complete(parse_upgrade_request(request).expect("valid request")).0
+    }
+
+    /// Verifies: REQ-LNK-023
+    #[test]
+    fn origin_is_exposed_and_checked_against_allowlist() {
+        let req = parsed(BROWSER_REQUEST);
+        assert_eq!(req.origin, Some(&b"http://example.com"[..]));
+        assert_eq!(check_origin(&req, &[b"http://example.com"]), Ok(()));
+        assert_eq!(check_origin(&req, &[b"HTTP://EXAMPLE.COM"]), Ok(()));
+        assert_eq!(
+            check_origin(&req, &[b"http://127.0.0.1:8080"]),
+            Err(HandshakeError::ForbiddenOrigin)
+        );
+        assert_eq!(
+            check_origin(&req, &[b"http://example.com.evil"]),
+            Err(HandshakeError::ForbiddenOrigin)
+        );
+        assert_eq!(
+            check_origin(&req, &[]),
+            Err(HandshakeError::ForbiddenOrigin)
+        );
+    }
+
+    /// Verifies: REQ-LNK-023
+    #[test]
+    fn request_without_origin_is_allowed() {
+        let request = b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\
+Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+Sec-WebSocket-Version: 13\r\n\r\n";
+        let req = parsed(request);
+        assert_eq!(req.origin, None);
+        assert_eq!(check_origin(&req, &[]), Ok(()));
+    }
+
+    /// Verifies: REQ-LNK-023
+    #[test]
+    fn duplicate_origin_is_rejected() {
+        let request = b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\
+Connection: Upgrade\r\nOrigin: http://a\r\nOrigin: http://b\r\n\
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        assert_eq!(
+            parse_upgrade_request(request),
+            Err(HandshakeError::DuplicateOrigin)
         );
     }
 }
