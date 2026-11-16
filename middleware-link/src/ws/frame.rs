@@ -40,6 +40,7 @@ pub const MAX_HEADER_LEN: usize = 14;
 pub const MAX_CONTROL_PAYLOAD: usize = 125;
 
 /// Frame opcode, the closed set defined by RFC 6455 §5.2.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opcode {
     /// 0x0: continues a fragmented message.
@@ -107,6 +108,7 @@ pub enum Role {
 }
 
 /// Frame-level protocol violations.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameError {
     /// An RSV bit is set.

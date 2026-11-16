@@ -4,7 +4,9 @@
 //! The editor shows `AppState::model.text`; an edit becomes
 //! [`Msg::ModelTextChanged`], a click on "Load example" becomes
 //! [`Msg::ModelLoaded`] with the bundled example. Dropped files are handled
-//! by the app for every tab.
+//! by the app for every tab. While an edit waits for its debounced check
+//! ([`ModelStatus::Pending`]) the tab shows "checking…"; the app schedules
+//! the [`Msg::Tick`] that runs the check.
 
 use egui::{Color32, RichText, ScrollArea, TextEdit, Ui};
 use middleware_model::Stage;
@@ -13,6 +15,9 @@ use web_core::traces::{dangling_traces, requirement_rows, trace_rows};
 use web_core::{AppState, Msg};
 
 use super::{EXAMPLE_NAME, EXAMPLE_YAML};
+
+/// Shown while an edit waits for its debounced check.
+const CHECKING: &str = "checking…";
 
 /// Display name of a check stage.
 fn stage_label(stage: Stage) -> &'static str {
@@ -44,6 +49,7 @@ pub fn show(ui: &mut Ui, state: &AppState) -> Vec<Msg> {
         ui.monospace(name);
         match &state.model.status {
             ModelStatus::Empty => ui.label("no model"),
+            ModelStatus::Pending { .. } => ui.label(CHECKING),
             ModelStatus::Invalid(d) => ui.colored_label(
                 Color32::LIGHT_RED,
                 format!(
@@ -93,6 +99,9 @@ fn details(ui: &mut Ui, state: &AppState) {
     match &state.model.status {
         ModelStatus::Empty => {
             ui.label("Load or paste a model to check it.");
+        }
+        ModelStatus::Pending { .. } => {
+            ui.label(CHECKING);
         }
         ModelStatus::Invalid(diagnostics) => {
             ui.heading("Diagnostics");

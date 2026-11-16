@@ -1,9 +1,12 @@
 //! Evidence that the model check builds for `wasm32-unknown-unknown`.
 //!
 //! [`builds_for_wasm32_unknown_unknown`] runs `cargo build -p
-//! middleware-model --target wasm32-unknown-unknown` as a subprocess, in its
-//! own target directory `target/wasm-check` so it never waits on the build
-//! lock held by the outer `cargo test`. The outer build's instrumentation and
+//! middleware-model --target wasm32-unknown-unknown` as a subprocess, and
+//! [`builds_for_wasm32_unknown_unknown_without_pretty`] runs the same build
+//! with `--no-default-features` (no `syn` / `prettyplease`). Both build in
+//! the separate target directory `target/wasm-check` (cargo serialises the
+//! two on its lock), so neither waits on the build lock held by the outer
+//! `cargo test`. The outer build's instrumentation and
 //! wrapper settings are removed from the environment, so a run under
 //! `cargo llvm-cov` or `cargo clippy` does not leak into the cross build;
 //! `RUSTFLAGS` in particular must not be inherited, because it would replace
@@ -78,9 +81,10 @@ fn target_installed() -> bool {
         .unwrap_or(false)
 }
 
-/// Verifies: REQ-LNK-004
-#[test]
-fn builds_for_wasm32_unknown_unknown() {
+/// Builds `middleware-model` for [`TARGET`] with `extra` cargo arguments
+/// and asserts the rlib was produced. Skips (with a note) if the target is
+/// not installed.
+fn assert_builds_for_wasm(extra: &[&str]) {
     if !target_installed() {
         println!(
             "note: Rust target {TARGET} is not installed (`rustup target add {TARGET}`); \
@@ -99,12 +103,13 @@ fn builds_for_wasm32_unknown_unknown() {
             "--target",
             TARGET,
         ])
+        .args(extra)
         .env("CARGO_TARGET_DIR", &target_dir)
         .output()
         .expect("spawning cargo");
     assert!(
         out.status.success(),
-        "cargo build --target {TARGET} failed ({}):\n{}",
+        "cargo build --target {TARGET} {extra:?} failed ({}):\n{}",
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
@@ -113,4 +118,19 @@ fn builds_for_wasm32_unknown_unknown() {
         .join("debug")
         .join("libmiddleware_model.rlib");
     assert!(rlib.is_file(), "expected build output {}", rlib.display());
+}
+
+/// Verifies: REQ-LNK-004
+#[test]
+fn builds_for_wasm32_unknown_unknown() {
+    assert_builds_for_wasm(&[]);
+}
+
+/// Verifies: REQ-LNK-004
+///
+/// Builds without the `pretty` feature, the configuration the browser
+/// frontend uses to keep `syn` / `prettyplease` out of its wasm.
+#[test]
+fn builds_for_wasm32_unknown_unknown_without_pretty() {
+    assert_builds_for_wasm(&["--no-default-features"]);
 }

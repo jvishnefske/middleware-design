@@ -72,6 +72,7 @@ const RESPONSE_TAIL: &[u8] = b"\r\n\r\n";
 const HEADER_END: &[u8] = b"\r\n\r\n";
 
 /// Handshake failures. Each one means the connection should be refused.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeError {
     /// No header terminator within [`MAX_HANDSHAKE_LEN`] bytes.

@@ -6,9 +6,12 @@
 //!    `thumbv6m-none-eabi` target and for `wasm32-unknown-unknown` (the
 //!    browser), each as a subprocess in its own target directory under
 //!    `target/link-nostd-check`, so it never waits on the build lock held by
-//!    the outer `cargo test`. Neither target is allowed to be missing.
-//! 2. **Dependency features.** `cargo tree` on the thumbv6m target must show
-//!    no package enabling a `std` or `alloc` feature.
+//!    the outer `cargo test`. Neither target is allowed to be missing. The
+//!    thumbv6m build is also run with the optional `defmt` feature, as the
+//!    firmware uses it.
+//! 2. **Dependency features.** `cargo tree` on the thumbv6m target, with
+//!    and without the `defmt` feature, must show no package enabling a
+//!    `std` or `alloc` feature.
 //! 3. **Source scan.** No non-comment line in `src/` names `alloc`, `std::`,
 //!    `Vec`, `String`, `Box` or `unsafe`, and `lib.rs` starts with
 //!    `#![no_std]`. The scan is line based: it skips `//` comment lines and
@@ -81,7 +84,9 @@ fn require_target_installed(target: &str) {
     );
 }
 
-fn build_for(target: &str) {
+/// Builds `middleware-link` for `target` with the given extra cargo
+/// arguments (such as `["--features", "defmt"]`).
+fn build_for(target: &str, extra: &[&str]) {
     require_target_installed(target);
     let root = workspace_root();
     let target_dir = root.join("target").join("link-nostd-check");
@@ -94,12 +99,13 @@ fn build_for(target: &str) {
             "--target",
             target,
         ])
+        .args(extra)
         .env("CARGO_TARGET_DIR", &target_dir)
         .output()
         .expect("spawning cargo");
     assert!(
         out.status.success(),
-        "cargo build --target {target} failed ({}):\n{}",
+        "cargo build --target {target} {extra:?} failed ({}):\n{}",
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
@@ -114,14 +120,22 @@ fn build_for(target: &str) {
 /// Verifies: REQ-LNK-012
 #[test]
 fn builds_for_thumbv6m_without_std() {
-    build_for(THUMB);
+    build_for(THUMB, &[]);
+}
+
+/// Builds the crate for the reference Cortex-M0+ target with the optional
+/// `defmt` feature the firmware enables.
+/// Verifies: REQ-LNK-012
+#[test]
+fn builds_for_thumbv6m_with_defmt_feature() {
+    build_for(THUMB, &["--features", "defmt"]);
 }
 
 /// Builds the crate for the browser target used by the frontend.
 /// Verifies: REQ-LNK-012
 #[test]
 fn builds_for_wasm32_unknown_unknown() {
-    build_for(WASM);
+    build_for(WASM, &[]);
 }
 
 /// No package in the thumbv6m dependency graph of `middleware-link`
@@ -129,6 +143,33 @@ fn builds_for_wasm32_unknown_unknown() {
 /// Verifies: REQ-LNK-012
 #[test]
 fn dependency_graph_has_no_std_or_alloc_feature() {
+    check_dependency_graph(
+        &[],
+        &["middleware-link", "middleware", "minicbor", "sha1_smol"],
+    );
+}
+
+/// As [`dependency_graph_has_no_std_or_alloc_feature`], with the optional
+/// `defmt` feature enabled.
+/// Verifies: REQ-LNK-012
+#[test]
+fn dependency_graph_with_defmt_has_no_std_or_alloc_feature() {
+    check_dependency_graph(
+        &["--features", "defmt"],
+        &[
+            "middleware-link",
+            "middleware",
+            "minicbor",
+            "sha1_smol",
+            "defmt",
+        ],
+    );
+}
+
+/// Runs `cargo tree` for the thumbv6m target with `extra` arguments,
+/// asserts that no package enables `std` or `alloc`, and that every name in
+/// `expected` appears in the graph.
+fn check_dependency_graph(extra: &[&str], expected: &[&str]) {
     let root = workspace_root();
     let out = clean_cargo(&root)
         .args([
@@ -145,6 +186,7 @@ fn dependency_graph_has_no_std_or_alloc_feature() {
             "-f",
             "{p}|{f}",
         ])
+        .args(extra)
         .output()
         .expect("spawning cargo tree");
     assert!(
@@ -165,7 +207,7 @@ fn dependency_graph_has_no_std_or_alloc_feature() {
         }
         packages.push(name);
     }
-    for expected in ["middleware-link", "middleware", "minicbor", "sha1_smol"] {
+    for &expected in expected {
         assert!(
             packages.iter().any(|p| p == expected),
             "cargo tree output lacks {expected}: {text}"

@@ -10,7 +10,8 @@
 //!
 //! | [`Msg`] | effect on the state | effects |
 //! |---|---|---|
-//! | `ModelLoaded` / `ModelTextChanged` | runs `middleware_model::check`; stores the diagnostics, or the checked model with its catalog, layouts and generated source | none |
+//! | `ModelLoaded` | runs `middleware_model::check` at once; stores the diagnostics, or the checked model with its catalog, layouts and generated source | none |
+//! | `ModelTextChanged` | stores the text; status becomes [`ModelStatus::Pending`] stamped with the latest clock (the check is debounced) | none |
 //! | `AddressChanged` | sets the address field | none |
 //! | `ConnectRequested` | `Connecting`; clears telemetry, statistics and the event log | `Disconnect` if a link was open, then `Connect` |
 //! | `DisconnectRequested` | `Disconnected`; pending events abandoned | `Disconnect` if a link was open |
@@ -18,10 +19,12 @@
 //! | `Disconnected` | `Connecting`/`Connected` becomes `Failed`; pending events abandoned; ignored otherwise | none |
 //! | `BinaryReceived` | decodes one link frame; Hello, telemetry, heartbeat and Ack are applied; decode errors are counted and kept as the last error; frames while not connected and device-bound messages are counted as unexpected | none |
 //! | `InjectRequested` | checks the request (connected, model loaded, machine and event exist, event enabled in the current state); records a pending event with the next sequence number, or stores the refusal | `Send` with the encoded `InjectEvent` frame |
-//! | `Tick` | stores the clock; pending events older than the Ack timeout become `TimedOut` | none |
+//! | `Tick` | stores the clock; pending events older than the Ack timeout become `TimedOut`; a pending model edit quiet for [`CHECK_DEBOUNCE_MS`] is checked as for `ModelLoaded` | none |
 //!
 //! # Traceability
-//! - REQ-LNK-040: state changes only through this pure reducer
+//! - REQ-LNK-040: state changes only through this pure reducer; model
+//!   edits are re-checked once the editor is quiet for
+//!   [`CHECK_DEBOUNCE_MS`], driven by [`Msg::Tick`]
 //! - REQ-LNK-041: [`AppState::hash_match`] compares the device and model
 //!   hashes
 //! - REQ-LNK-043: injection is refused for events not enabled in the
@@ -44,6 +47,10 @@ use crate::telemetry::Telemetry;
 pub const SIMULATOR_URL: &str = "ws://127.0.0.1:8765/ws";
 /// Address of the board on its link-local interface.
 pub const BOARD_URL: &str = "ws://169.254.1.61:80/ws";
+
+/// How long the model text must go unedited, in milliseconds of the
+/// [`Msg::Tick`] clock, before [`Msg::ModelTextChanged`] text is checked.
+pub const CHECK_DEBOUNCE_MS: u64 = 300;
 
 /// A model that passed every check, with everything derived from it.
 #[derive(Debug, Clone)]
@@ -90,6 +97,12 @@ pub enum ModelStatus {
     Invalid(Vec<Diagnostic>),
     /// The text is a valid model.
     Loaded(Box<LoadedModel>),
+    /// The text was edited and is not checked yet; [`Msg::Tick`] checks it
+    /// once [`CHECK_DEBOUNCE_MS`] have passed since the latest edit.
+    Pending {
+        /// [`Msg::Tick`] clock of the latest edit, in milliseconds.
+        edited_ms: u64,
+    },
 }
 
 /// The model being edited.
@@ -120,11 +133,42 @@ impl ModelDoc {
         Self { name, text, status }
     }
 
-    /// The loaded model, if the text is valid.
+    /// Stores edited `text` unchecked, as [`ModelStatus::Pending`] stamped
+    /// `edited_ms`.
+    pub fn edited(name: String, text: String, edited_ms: u64) -> Self {
+        Self {
+            name,
+            text,
+            status: ModelStatus::Pending { edited_ms },
+        }
+    }
+
+    /// The loaded model, if the text is checked and valid.
     pub fn loaded(&self) -> Option<&LoadedModel> {
         match &self.status {
             ModelStatus::Loaded(m) => Some(m),
-            ModelStatus::Empty | ModelStatus::Invalid(_) => None,
+            ModelStatus::Empty | ModelStatus::Invalid(_) | ModelStatus::Pending { .. } => None,
+        }
+    }
+
+    /// Milliseconds from `now_ms` until a pending edit is due for checking
+    /// (`Some(0)` when it is due now), or `None` when nothing is pending.
+    /// The shell uses it to schedule the [`Msg::Tick`] that runs the check.
+    pub fn check_due_in(&self, now_ms: u64) -> Option<u64> {
+        match self.status {
+            ModelStatus::Pending { edited_ms } => {
+                Some(CHECK_DEBOUNCE_MS.saturating_sub(now_ms.saturating_sub(edited_ms)))
+            }
+            ModelStatus::Empty | ModelStatus::Invalid(_) | ModelStatus::Loaded(_) => None,
+        }
+    }
+
+    /// Checks a pending edit if it is due at `now_ms`; any other document
+    /// is returned unchanged.
+    fn settle(self, now_ms: u64) -> Self {
+        match self.check_due_in(now_ms) {
+            Some(0) => Self::new(self.name, self.text),
+            Some(_) | None => self,
         }
     }
 }
@@ -331,14 +375,15 @@ impl AppState {
 /// Inputs to the reducer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
-    /// A model was loaded from a file or the example.
+    /// A model was loaded from a file or the example; checked at once.
     ModelLoaded {
         /// Display name.
         name: String,
         /// YAML text.
         text: String,
     },
-    /// The model text was edited.
+    /// The model text was edited; checked by a later [`Msg::Tick`] once
+    /// the editor has been quiet for [`CHECK_DEBOUNCE_MS`].
     ModelTextChanged(String),
     /// The address field was edited.
     AddressChanged(String),
@@ -362,7 +407,8 @@ pub enum Msg {
         /// Event to inject.
         event: EventId,
     },
-    /// Clock tick from the shell.
+    /// Clock tick from the shell; expires unacknowledged events and runs
+    /// a due model check.
     Tick {
         /// Milliseconds on the shell's monotonic clock.
         now_ms: u64,
@@ -399,7 +445,7 @@ pub fn update(state: AppState, msg: Msg) -> (AppState, Vec<Effect>) {
             let name = state.model.name.clone();
             (
                 AppState {
-                    model: ModelDoc::new(name, text),
+                    model: ModelDoc::edited(name, text, state.now_ms),
                     ..state
                 },
                 Vec::new(),
@@ -455,6 +501,7 @@ pub fn update(state: AppState, msg: Msg) -> (AppState, Vec<Effect>) {
             AppState {
                 now_ms,
                 events: state.events.expire(now_ms),
+                model: state.model.settle(now_ms),
                 ..state
             },
             Vec::new(),

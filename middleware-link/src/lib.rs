@@ -44,6 +44,17 @@
 //! and `wasm32-unknown-unknown` with no `std` or `alloc` feature in its
 //! dependency graph is in `tests/nostd_build.rs`.
 //!
+//! ## Cargo features
+//!
+//! - `defmt` (off by default): derives `defmt::Format` (defmt 0.3, the
+//!   version the RP2040 firmware uses) for the public error and status
+//!   enums [`protocol::LinkError`], [`protocol::AckStatus`],
+//!   [`transport::TransportError`], [`ws::frame::FrameError`],
+//!   [`ws::frame::Opcode`] and [`ws::handshake::HandshakeError`], so
+//!   firmware can log them with `{}` instead of `defmt::Debug2Format`.
+//!   The feature adds no `std` or `alloc` dependency; its thumbv6m build is
+//!   checked in `tests/nostd_build.rs`.
+//!
 //! ## Traceability
 //!
 //! - REQ-LNK-010: link messages round-trip ([`protocol`])

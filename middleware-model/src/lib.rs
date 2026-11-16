@@ -40,6 +40,15 @@
 //! - [`generated_source`] formats the generated code as Rust source text for
 //!   preview.
 //!
+//! # Features
+//!
+//! - `pretty` (default): [`generated_source`] and [`CheckedModel::source`]
+//!   format the code with `prettyplease`. Without it they return
+//!   `TokenStream::to_string` (the same tokens on one line, unformatted) and
+//!   `syn` / `prettyplease` are not dependencies, which keeps them out of a
+//!   size-sensitive build such as the browser frontend. [`check`],
+//!   [`render`] and [`model_hash`] behave identically with or without it.
+//!
 //! # Traceability
 //! - REQ-GEN-011: Generates Rust structs, traits and implementations
 //! - REQ-GEN-012: Validates YAML against the schema
@@ -159,7 +168,9 @@ impl CheckedModel {
         self.tokens
     }
 
-    /// The generated code formatted as Rust source text.
+    /// The generated code formatted as Rust source text: `prettyplease`
+    /// output with the `pretty` feature, `TokenStream::to_string` without
+    /// it.
     ///
     /// # Errors
     /// As for [`generated_source`].
@@ -267,12 +278,14 @@ pub fn model_hash(yaml: &[u8]) -> u64 {
 /// Generates the code for `model` and formats it as Rust source text.
 ///
 /// The text is what the `middleware_model!` macro would expand to for a
-/// model file whose [`model_hash`] is `model_hash`, formatted with
-/// `prettyplease` for preview.
+/// model file whose [`model_hash`] is `model_hash`. With the `pretty`
+/// feature it is formatted with `prettyplease`; without it, it is
+/// `TokenStream::to_string` of the tokens (valid Rust, but on one line).
 ///
 /// # Errors
-/// Returns the generator's message if generation fails, or a message if
-/// the generated tokens do not parse as a Rust file (a generator bug).
+/// Returns the generator's message if generation fails. With the `pretty`
+/// feature, also returns a message if the generated tokens do not parse as
+/// a Rust file (a generator bug); without it, formatting cannot fail.
 pub fn generated_source(model: &Model, model_hash: u64) -> Result<String, String> {
     format_tokens(generator::generate_code_with_hash(model, model_hash)?)
 }
@@ -281,10 +294,22 @@ pub fn generated_source(model: &Model, model_hash: u64) -> Result<String, String
 ///
 /// # Errors
 /// Returns a message if `tokens` do not parse as a Rust file.
+#[cfg(feature = "pretty")]
 fn format_tokens(tokens: TokenStream) -> Result<String, String> {
     let file: syn::File =
         syn::parse2(tokens).map_err(|e| format!("generated code does not parse as Rust: {}", e))?;
     Ok(prettyplease::unparse(&file))
+}
+
+/// Renders generated tokens as source text without formatting: the
+/// `TokenStream::to_string` fallback used when the `pretty` feature is off.
+///
+/// # Errors
+/// Never fails; the `Result` keeps the signature of the `pretty` variant.
+#[cfg(not(feature = "pretty"))]
+#[allow(clippy::unnecessary_wraps)] // same signature as the `pretty` variant
+fn format_tokens(tokens: TokenStream) -> Result<String, String> {
+    Ok(tokens.to_string())
 }
 
 #[cfg(test)]
@@ -439,6 +464,7 @@ mod tests {
     }
 
     /// Verifies: REQ-GEN-011, REQ-LNK-003
+    #[cfg(feature = "pretty")]
     #[test]
     fn generated_source_is_formatted_rust() {
         let checked = check(EXAMPLE).unwrap();
@@ -459,9 +485,37 @@ mod tests {
     }
 
     /// Fault: tokens that are not a Rust file cannot be formatted.
+    #[cfg(feature = "pretty")]
     #[test]
     fn unparsable_tokens_are_an_error() {
         let err = format_tokens(quote::quote! { fn }).unwrap_err();
         assert!(err.contains("does not parse"), "{}", err);
+    }
+
+    /// Verifies: REQ-GEN-011, REQ-LNK-003
+    ///
+    /// Runs only with the `pretty` feature off.
+    ///
+    /// Without `pretty` the source is exactly `TokenStream::to_string` of
+    /// the checked tokens, so it still names the module and `MODEL_HASH`.
+    #[cfg(not(feature = "pretty"))]
+    #[test]
+    fn generated_source_without_pretty_is_token_string() {
+        let checked = check(EXAMPLE).unwrap();
+        let source = generated_source(checked.model(), checked.hash()).unwrap();
+        assert_eq!(source, checked.tokens().to_string());
+        assert_eq!(checked.source().unwrap(), source);
+        assert!(source.contains("pub mod attitude_control {"), "{}", source);
+        let expected = format!("pub const MODEL_HASH : u64 = {}", checked.hash());
+        assert!(source.contains(&expected), "{}", source);
+        assert!(!source.contains('\n'), "unformatted source is one line");
+    }
+
+    /// Without `pretty`, tokens that are not a Rust file are still rendered:
+    /// the fallback does not parse them.
+    #[cfg(not(feature = "pretty"))]
+    #[test]
+    fn unformatted_fallback_does_not_parse() {
+        assert_eq!(format_tokens(quote::quote! { fn }).unwrap(), "fn");
     }
 }

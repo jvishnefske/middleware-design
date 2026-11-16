@@ -141,10 +141,11 @@ const RESPONSE_FORBIDDEN: &[u8] =
 const RESPONSE_TOO_LARGE: &[u8] = b"HTTP/1.1 431 Request Header Fields Too Large\r\n\
 Content-Length: 0\r\nConnection: close\r\n\r\n";
 
-/// Everything that can end a connection. Logged with `defmt::Debug2Format`
-/// because the `middleware-link` error types do not implement
-/// `defmt::Format`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Everything that can end a connection. Logged directly with `{}`: the
+/// `middleware-link` error types implement `defmt::Format` through that
+/// crate's `defmt` feature, and `embassy_net::tcp::Error` through
+/// embassy-net's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum LinkError {
     /// The client closed the TCP connection.
     Closed,
@@ -192,8 +193,8 @@ pub fn classify(frame: &Frame<'_>) -> Result<Inbound, LinkError> {
             (_, LinkMessage::InjectEvent(event)) => Ok(Inbound::Inject(event)),
             (header, _) => {
                 defmt::warn!(
-                    "link: ignoring device-bound message {}",
-                    defmt::Debug2Format(&header.msg_type)
+                    "link: ignoring device-bound message type {=u8}",
+                    header.msg_type.to_u8()
                 );
                 Ok(Inbound::Ignore)
             }
@@ -463,7 +464,7 @@ pub async fn ws_task(stack: Stack<'static>) -> ! {
         }
         match handle_connection(&mut socket).await {
             Ok(()) => defmt::info!("link: session closed by client"),
-            Err(e) => defmt::warn!("link: connection ended: {}", defmt::Debug2Format(&e)),
+            Err(e) => defmt::warn!("link: connection ended: {}", e),
         }
         socket.close();
         // Let the FIN go out before the socket is dropped and its slot reused.

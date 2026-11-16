@@ -14,7 +14,11 @@ publish = false
 
 [dependencies]
 web-core = { path = "../web-core" }
-middleware-model = { path = "../middleware-model" }
+# Without the default `pretty` feature the source preview is the unformatted
+# token string and syn/prettyplease stay out of the wasm (~270 KB raw). Cargo
+# unifies features, so this only takes effect once web-core also depends on
+# middleware-model with `default-features = false`.
+middleware-model = { path = "../middleware-model", default-features = false }
 middleware-link = { path = "../middleware-link" }
 eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.33.3"
@@ -29,10 +33,17 @@ wasm-bindgen = "0.2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 
+# Size-first release profile; Trunk then runs `wasm-opt -Oz` (index.html).
+# `opt-level = "s"` measured ~12% larger than "z" after wasm-opt. `panic =
+# "abort"` matches what wasm32-unknown-unknown does anyway and drops the
+# unwinding paths from the native build. No `strip`: it removes the
+# `target_features` section, without which wasm-opt rejects the module's
+# bulk-memory/SIMD instructions, and wasm-opt drops the name section itself.
 [profile.release]
 opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 
 # Copy of the parent workspace's `[workspace.lints]` (ISO 26262-6 Table 1
 # coding guidelines); keep in sync with ../Cargo.toml.

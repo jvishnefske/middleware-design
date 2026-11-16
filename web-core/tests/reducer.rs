@@ -16,7 +16,7 @@ use middleware_link::protocol::{
 };
 use middleware_model::Stage;
 use web_core::events::{EventStatus, ACK_TIMEOUT_MS};
-use web_core::state::{InjectRefusal, ModelStatus, SIMULATOR_URL};
+use web_core::state::{InjectRefusal, ModelStatus, CHECK_DEBOUNCE_MS, SIMULATOR_URL};
 use web_core::{update, AppState, Connection, Effect, EventId, HashMatch, MachineId, Msg, StateId};
 
 const EXAMPLE: &str = include_str!("../../examples/attitude_controller.yaml");
@@ -81,6 +81,16 @@ fn connected() -> AppState {
     .0
 }
 
+/// Edits the model text and ticks past the debounce period, so the edit is
+/// checked.
+fn edit(state: AppState, text: String) -> (AppState, Vec<Effect>) {
+    let now_ms = state.now_ms.saturating_add(CHECK_DEBOUNCE_MS);
+    run(
+        state,
+        vec![Msg::ModelTextChanged(text), Msg::Tick { now_ms }],
+    )
+}
+
 fn inject(event: u16) -> Msg {
     Msg::InjectRequested {
         machine: MachineId(0),
@@ -115,7 +125,7 @@ fn model_loaded_stores_the_checked_model_and_derived_views() {
 #[test]
 fn broken_model_text_yields_located_diagnostics() {
     let broken = EXAMPLE.replace("kind: active", "kind: reactive");
-    let (s, effects) = update(loaded(), Msg::ModelTextChanged(broken.clone()));
+    let (s, effects) = edit(loaded(), broken.clone());
     assert!(effects.is_empty());
     assert_eq!(
         s.model.name, "attitude_controller.yaml",
@@ -134,7 +144,7 @@ fn broken_model_text_yields_located_diagnostics() {
     );
     assert_eq!(s.hash_match(), HashMatch::NoModel);
 
-    let (s, _) = update(s, Msg::ModelTextChanged("  \n".to_string()));
+    let (s, _) = edit(s, "  \n".to_string());
     assert!(matches!(s.model.status, ModelStatus::Empty));
 }
 
@@ -270,7 +280,7 @@ fn hello_hash_match_and_mismatch() {
         }
     );
     // Editing the model by one byte breaks the match.
-    let (s, _) = update(connected(), Msg::ModelTextChanged(format!("{}\n", EXAMPLE)));
+    let (s, _) = edit(connected(), format!("{}\n", EXAMPLE));
     assert!(matches!(s.hash_match(), HashMatch::Mismatch { .. }));
     assert_eq!(s.hello().map(|h| h.fw_version.minor), Some(1));
 }
@@ -552,4 +562,133 @@ fn reducer_is_deterministic() {
     assert_eq!(a.events, b.events);
     assert_eq!(a.stats, b.stats);
     assert_eq!(a.telemetry, b.telemetry);
+}
+
+/// An edit is stored but not checked before the editor has been quiet for
+/// the debounce period.
+/// Verifies: REQ-LNK-040
+#[test]
+fn model_edit_is_not_checked_before_the_quiet_period() {
+    let broken = EXAMPLE.replace("kind: active", "kind: reactive");
+    let (s, effects) = run(
+        loaded(),
+        vec![
+            Msg::Tick { now_ms: 1000 },
+            Msg::ModelTextChanged(broken.clone()),
+        ],
+    );
+    assert!(effects.is_empty());
+    assert_eq!(s.model.text, broken);
+    assert!(matches!(
+        s.model.status,
+        ModelStatus::Pending { edited_ms: 1000 }
+    ));
+    assert!(s.model.loaded().is_none(), "unchecked text is not a model");
+    assert_eq!(s.model.check_due_in(1000), Some(CHECK_DEBOUNCE_MS));
+    let (s, _) = update(
+        s,
+        Msg::Tick {
+            now_ms: 1000 + CHECK_DEBOUNCE_MS - 1,
+        },
+    );
+    assert!(matches!(s.model.status, ModelStatus::Pending { .. }));
+    assert_eq!(s.model.check_due_in(s.now_ms), Some(1));
+}
+
+/// The first tick after the quiet period checks the text exactly once; a
+/// later tick leaves the checked status alone.
+/// Verifies: REQ-LNK-040
+#[test]
+fn model_edit_is_checked_once_after_the_quiet_period() {
+    let broken = EXAMPLE.replace("kind: active", "kind: reactive");
+    let (s, _) = run(
+        loaded(),
+        vec![
+            Msg::Tick { now_ms: 1000 },
+            Msg::ModelTextChanged(broken),
+            Msg::Tick {
+                now_ms: 1000 + CHECK_DEBOUNCE_MS,
+            },
+        ],
+    );
+    let ModelStatus::Invalid(first) = &s.model.status else {
+        panic!("expected diagnostics, got {:?}", s.model.status);
+    };
+    let first = first.clone();
+    assert_eq!(s.model.check_due_in(s.now_ms), None);
+    let (s, _) = update(
+        s,
+        Msg::Tick {
+            now_ms: 1000 + 10 * CHECK_DEBOUNCE_MS,
+        },
+    );
+    let ModelStatus::Invalid(second) = &s.model.status else {
+        panic!("expected diagnostics, got {:?}", s.model.status);
+    };
+    assert_eq!(first, *second);
+
+    // A valid edit becomes a loaded model the same way.
+    let (s, _) = edit(s, EXAMPLE.to_string());
+    assert_eq!(
+        s.model.loaded().map(|m| m.checked().hash()),
+        Some(model_hash())
+    );
+}
+
+/// An edit during the wait restarts the quiet period.
+/// Verifies: REQ-LNK-040
+#[test]
+fn model_edit_during_the_wait_restarts_the_timer() {
+    let (s, _) = run(
+        loaded(),
+        vec![
+            Msg::Tick { now_ms: 1000 },
+            Msg::ModelTextChanged(format!("{}#a\n", EXAMPLE)),
+            Msg::Tick { now_ms: 1200 },
+            Msg::ModelTextChanged(format!("{}#ab\n", EXAMPLE)),
+            Msg::Tick {
+                now_ms: 1000 + CHECK_DEBOUNCE_MS,
+            },
+        ],
+    );
+    assert!(matches!(
+        s.model.status,
+        ModelStatus::Pending { edited_ms: 1200 }
+    ));
+    let (s, _) = update(
+        s,
+        Msg::Tick {
+            now_ms: 1200 + CHECK_DEBOUNCE_MS,
+        },
+    );
+    let m = s.model.loaded().unwrap();
+    assert_eq!(
+        m.checked().hash(),
+        middleware_model::model_hash(format!("{}#ab\n", EXAMPLE).as_bytes()),
+        "the latest text is the one checked"
+    );
+}
+
+/// Loading a model checks it at once, without waiting for a tick, and
+/// replaces a pending edit.
+/// Verifies: REQ-LNK-040
+#[test]
+fn model_loaded_is_checked_immediately() {
+    let (s, _) = run(
+        AppState::default(),
+        vec![
+            Msg::Tick { now_ms: 1000 },
+            Msg::ModelTextChanged("garbage: [".to_string()),
+            Msg::ModelLoaded {
+                name: "attitude_controller.yaml".to_string(),
+                text: EXAMPLE.to_string(),
+            },
+        ],
+    );
+    assert_eq!(s.now_ms, 1000);
+    assert_eq!(s.model.check_due_in(s.now_ms), None);
+    assert_eq!(
+        s.model.loaded().map(|m| m.checked().hash()),
+        Some(model_hash())
+    );
 }

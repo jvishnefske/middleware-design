@@ -22,6 +22,7 @@ use crate::ws::frame::{self, Frame, FrameError, FrameHead, Opcode};
 pub const MAX_WS_MESSAGE_LEN: usize = MAX_FRAME_LEN + frame::MAX_HEADER_LEN;
 
 /// Errors joining the two layers.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportError {
     /// The link frame was invalid.

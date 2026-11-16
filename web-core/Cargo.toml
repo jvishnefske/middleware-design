@@ -6,7 +6,7 @@ license.workspace = true
 description = "Pure frontend state for the middleware web tool: reducer, telemetry history, FSM layout"
 
 [dependencies]
-middleware-model = { path = "../middleware-model" }
+middleware-model = { path = "../middleware-model", default-features = false }
 middleware-link = { path = "../middleware-link" }
 
 [dev-dependencies]

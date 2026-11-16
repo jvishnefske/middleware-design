@@ -44,7 +44,7 @@ embassy-time-net = { package = "embassy-time", version = "0.5", features = ["def
 embassy-net = { version = "0.8", features = ["defmt", "medium-ethernet", "proto-ipv4", "tcp", "udp"] }
 
 # Link protocol + WebSocket codec from the parent workspace (pure, no_std).
-middleware-link = { path = "../middleware-link" }
+middleware-link = { path = "../middleware-link", features = ["defmt"] }
 # Pure device core (model, PID, plant, state machine); hosted by control.rs.
 middleware-device = { path = "../middleware-device" }
 

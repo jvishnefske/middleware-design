@@ -5,15 +5,28 @@ edition.workspace = true
 license.workspace = true
 description = "Pure model checking and code generation for middleware YAML models"
 
+[features]
+default = ["pretty"]
+# Formats `generated_source` / `CheckedModel::source` with `prettyplease`.
+# Without it the preview is `TokenStream::to_string` (one line, unformatted)
+# and `syn` / `prettyplease` are not linked, which keeps them out of the
+# browser frontend's wasm. `check` is identical either way.
+pretty = ["dep:syn", "dep:prettyplease"]
+
 [dependencies]
 proc-macro2 = "1.0"
 quote = "1.0"
-syn = { version = "2.0", features = ["full", "parsing"] }
-prettyplease = "0.2"
+syn = { version = "2.0", features = ["full", "parsing"], optional = true }
+prettyplease = { version = "0.2", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
 serde_json = "1.0"
 jsonschema = { version = "0.30", default-features = false }
+
+[dev-dependencies]
+# `tests/check_parity.rs` parses the trybuild cases with `syn`, with or
+# without the `pretty` feature.
+syn = { version = "2.0", features = ["full", "parsing"] }
 
 # jsonschema -> ahash -> getrandom 0.3 needs an explicit backend on
 # wasm32-unknown-unknown; `.cargo/config.toml` selects it with

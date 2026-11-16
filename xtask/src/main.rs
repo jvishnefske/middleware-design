@@ -2,8 +2,8 @@
 //!
 //! This file is the imperative shell: it parses arguments with [`cli`],
 //! reads and writes files, spawns tools, prints, and chooses the exit code.
-//! All decisions live in the pure [`trace`], [`coverage`] and [`artifacts`]
-//! cores.
+//! All decisions live in the pure [`trace`], [`coverage`], [`artifacts`] and
+//! [`flash`] cores.
 //!
 //! `cargo xtask trace` reads `design.md`, scans every `*.rs` file under the
 //! [`SCAN_ROOTS`] (the host workspace crates plus the separate `web/` and
@@ -38,22 +38,43 @@
 //! environment first (see [`artifacts::leaks_into_nested_build`]) because
 //! they build a different workspace. Neither flashes or touches hardware.
 //!
+//! `cargo xtask flash --jlink-ip <addr> --identify-only` writes the
+//! [`flash::identify_command_file`] text to a file in the system temporary
+//! directory, runs `JLinkExe` on it (arguments from [`flash::jlink_exe_args`],
+//! output captured and echoed), removes the file, and prints the decoded
+//! [`flash::ChipId`]. It writes nothing to the target.
+//!
+//! `cargo xtask flash --jlink-ip <addr> [--features event-injection]
+//! [--rtt <file>]` runs the same identify step and stops with an error unless
+//! the chip is an RP2040, then builds the firmware exactly as
+//! `cargo xtask firmware` does, then runs `JLinkExe` on the
+//! [`flash::flash_command_file`] for the built ELF. Failure indicators in the
+//! `JLinkExe` output (see [`flash::find_failure`]) or a non-zero exit status
+//! are tool errors; a probe held by another session is reported as such.
+//! With `--rtt <file>`, after a successful flash it runs `JLinkRTTLogger` in
+//! the foreground with inherited stdio until the user interrupts it (Ctrl-C
+//! also ends `cargo xtask`). The file holds raw defmt frames; decode them
+//! with `defmt-print -e <elf>`. `--rtt` is not available with
+//! `--identify-only`. The J-Link address is never discovered or defaulted.
+//!
 //! Exit codes: 0 success, 1 traceability problems (check mode) or coverage
 //! below threshold, 2 usage, I/O or tool error (including a failed build).
 
 mod artifacts;
 mod cli;
 mod coverage;
+mod flash;
 mod trace;
 
 use std::fmt;
 use std::fs;
 use std::io;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
 use artifacts::DistEntry;
-use cli::{Command, FirmwareFeatures, TraceMode, UsageError};
+use cli::{Command, FirmwareFeatures, FlashArgs, FlashMode, TraceMode, UsageError};
 use trace::{report, requirements, tests_scan, Problem, ScanResult};
 
 /// Workspace-relative directories scanned for verifying tests.
@@ -105,6 +126,9 @@ enum XtaskError {
         path: PathBuf,
         source: artifacts::NoPackageName,
     },
+    JLink(flash::JLinkFailure),
+    NotRp2040(flash::ChipId),
+    CommandPath(flash::UnsafeCommandPath),
 }
 
 impl fmt::Display for XtaskError {
@@ -121,6 +145,9 @@ impl fmt::Display for XtaskError {
             Self::Tool { what, detail } => write!(f, "{what} failed: {detail}"),
             Self::Coverage(e) => write!(f, "{e}"),
             Self::Manifest { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::JLink(e) => write!(f, "{e}"),
+            Self::NotRp2040(id) => write!(f, "target is not an RP2040 ({id}); refusing to flash"),
+            Self::CommandPath(e) => write!(f, "{e}"),
         }
     }
 }
@@ -155,6 +182,7 @@ fn run(args: &[String]) -> Result<ExitCode, XtaskError> {
         Command::Coverage => run_coverage(&workspace_root()?),
         Command::Web => run_web(&workspace_root()?),
         Command::Firmware(features) => run_firmware(&workspace_root()?, features),
+        Command::Flash(args) => run_flash(&workspace_root()?, args),
     }
 }
 
@@ -457,6 +485,13 @@ fn run_web(root: &Path) -> Result<ExitCode, XtaskError> {
 
 /// Builds the RP2040 firmware and reports the ELF's path and size.
 fn run_firmware(root: &Path, features: FirmwareFeatures) -> Result<ExitCode, XtaskError> {
+    build_firmware(root, features)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Builds the RP2040 firmware, reports the ELF's path and size, and returns
+/// the ELF's absolute path.
+fn build_firmware(root: &Path, features: FirmwareFeatures) -> Result<PathBuf, XtaskError> {
     let firmware = root.join(FIRMWARE_DIR);
     let manifest_path = firmware.join("Cargo.toml");
     let manifest = fs::read_to_string(&manifest_path).map_err(io_err(&manifest_path))?;
@@ -489,7 +524,96 @@ fn run_firmware(root: &Path, features: FirmwareFeatures) -> Result<ExitCode, Xta
         Some(sizes) => println!("  {sizes}"),
         None => println!("  (section sizes unavailable: no arm-none-eabi-size or rust-size)"),
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(elf)
+}
+
+/// Identifies the target and, unless identify-only, builds, flashes and
+/// optionally logs RTT.
+fn run_flash(root: &Path, args: FlashArgs) -> Result<ExitCode, XtaskError> {
+    let id = identify(args.jlink_ip)?;
+    println!("{id}");
+    match args.mode {
+        FlashMode::IdentifyOnly => Ok(ExitCode::SUCCESS),
+        FlashMode::Program { features, rtt } => {
+            if !id.is_rp2040() {
+                return Err(XtaskError::NotRp2040(id));
+            }
+            let elf = build_firmware(root, features)?;
+            let script = flash::flash_command_file(&elf).map_err(XtaskError::CommandPath)?;
+            let output = run_jlink_exe(args.jlink_ip, "flash", &script)?;
+            flash::check_flash_output(&output).map_err(XtaskError::JLink)?;
+            println!("flashed {} via J-Link at {}", elf.display(), args.jlink_ip);
+            if let Some(out) = rtt {
+                run_rtt_logger(args.jlink_ip, &out, &elf)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// Reads the target's `CHIP_ID` with an identify-only `JLinkExe` run.
+fn identify(ip: Ipv4Addr) -> Result<flash::ChipId, XtaskError> {
+    let output = run_jlink_exe(ip, "identify", &flash::identify_command_file())?;
+    flash::parse_identify_output(&output).map_err(XtaskError::JLink)
+}
+
+/// Writes `script` to a temporary command file, runs `JLinkExe` on it with
+/// stdin closed, echoes and returns its combined stdout and stderr, and
+/// removes the file. A spawn failure or non-zero exit status is a tool error
+/// (after checking the output for a more specific J-Link failure).
+fn run_jlink_exe(ip: Ipv4Addr, step: &str, script: &str) -> Result<String, XtaskError> {
+    let path = std::env::temp_dir().join(format!("xtask-jlink-{step}-{}.jlink", process::id()));
+    fs::write(&path, script).map_err(io_err(&path))?;
+    let what = format!("{} ({step}, J-Link at {ip})", flash::JLINK_EXE);
+    println!("running: {what}");
+    let result = process::Command::new(flash::JLINK_EXE)
+        .args(flash::jlink_exe_args(ip, &path))
+        .stdin(process::Stdio::null())
+        .output();
+    let removed = fs::remove_file(&path).map_err(io_err(&path));
+    let out = result.map_err(|e| XtaskError::Tool {
+        what: what.clone(),
+        detail: if e.kind() == io::ErrorKind::NotFound {
+            "not found on PATH (install the SEGGER J-Link software pack)".to_owned()
+        } else {
+            e.to_string()
+        },
+    })?;
+    removed?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    print!("{text}");
+    if out.status.success() {
+        Ok(text)
+    } else {
+        Err(flash::find_failure(&text).map_or_else(
+            || XtaskError::Tool {
+                what,
+                detail: out.status.to_string(),
+            },
+            XtaskError::JLink,
+        ))
+    }
+}
+
+/// Runs `JLinkRTTLogger` in the foreground, logging RTT channel 0 to `out`
+/// until the user interrupts it.
+fn run_rtt_logger(ip: Ipv4Addr, out: &Path, elf: &Path) -> Result<(), XtaskError> {
+    println!(
+        "logging RTT channel 0 to {} (Ctrl-C to stop; decode with `defmt-print -e {}`)",
+        out.display(),
+        elf.display()
+    );
+    let mut cmd = process::Command::new(flash::JLINK_RTT_LOGGER);
+    cmd.args(flash::rtt_logger_args(ip, out));
+    run_tool(
+        cmd,
+        &format!("{} (J-Link at {ip})", flash::JLINK_RTT_LOGGER),
+        "install the SEGGER J-Link software pack",
+    )
 }
 
 /// Section sizes from the first size tool that runs and prints Berkeley

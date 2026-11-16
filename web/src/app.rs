@@ -9,6 +9,9 @@
 //!    produced, and
 //! 4. passes every message to [`update`] and performs the effects.
 //!
+//! A [`Msg::Tick`] also runs the debounced model check, so while an edit is
+//! pending the app asks egui to repaint when the check falls due.
+//!
 //! Effects that fail locally (the socket cannot be created) are reported
 //! back to the reducer as [`Msg::Disconnected`]. The tabs only read the
 //! state; they never change it.
@@ -204,6 +207,9 @@ impl eframe::App for App {
 
         if self.state.connection.is_active() {
             ctx.request_repaint_after(LIVE_REPAINT);
+        }
+        if let Some(due) = self.state.model.check_due_in(self.state.now_ms) {
+            ctx.request_repaint_after(Duration::from_millis(due));
         }
     }
 }

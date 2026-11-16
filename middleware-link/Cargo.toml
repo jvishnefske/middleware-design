@@ -9,6 +9,14 @@ description = "Device-to-browser link protocol and a pure, allocation-free WebSo
 middleware = { path = "../middleware" }
 minicbor = { version = "0.24", default-features = false, features = ["derive"] }
 sha1_smol = { version = "1", default-features = false }
+# Optional `defmt::Format` impls for the public error and status types, for
+# the RP2040 firmware's logs. Same major version as `firmware/Cargo.toml`.
+defmt = { version = "0.3", optional = true }
+
+[features]
+default = []
+# Derive `defmt::Format` on the public error and status enums.
+defmt = ["dep:defmt"]
 
 [lints]
 workspace = true

@@ -114,6 +114,7 @@ pub struct InjectEvent {
 }
 
 /// Outcome of an [`InjectEvent`] request.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode)]
 #[cbor(index_only)]
 pub enum AckStatus {
@@ -179,6 +180,7 @@ impl LinkMessage {
 }
 
 /// Errors from [`encode_frame`] and [`decode_frame`].
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkError {
     /// The output buffer cannot hold the encoded frame.
